@@ -573,11 +573,31 @@ def test_private_auth_and_rate_limit(worker, monkeypatch):
 
 def test_dashboard_callback_uses_clickable_loopback_address(worker, monkeypatch):
     monkeypatch.setenv("DASHBOARD_URL", "http://localhost:8000")
+    monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
     reply = deliver(callback="web").await_args
     link = reply.kwargs["reply_markup"].inline_keyboard[0][0]
     assert link.url == "http://127.0.0.1:8000/#return_to_localhost=1"
     assert reply.kwargs["protect_content"]
     assert "this computer" in reply.args[0]
+
+
+@pytest.mark.parametrize(
+    ("configured", "production_host", "expected"),
+    [
+        (' DASHBOARD_URL="https://dashboard.example"\n', "", "https://dashboard.example/login"),
+        ("", "dashboard.vercel.app", "https://dashboard.vercel.app/login"),
+        ("invalid address", "dashboard.vercel.app", "https://dashboard.vercel.app/login"),
+        ("http://localhost:8000", "dashboard.vercel.app", "https://dashboard.vercel.app/login"),
+        ("https://custom.example", "dashboard.vercel.app", "https://custom.example/login"),
+    ],
+)
+def test_dashboard_login_resolves_deployment_address(
+    worker, monkeypatch, configured, production_host, expected
+):
+    monkeypatch.setenv("DASHBOARD_URL", configured)
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", production_host)
+    reply = deliver("/login").await_args
+    assert reply.kwargs["reply_markup"].inline_keyboard[0][0].url == expected
 
 
 def test_start_offers_sign_in_and_login_deep_link_returns_private_button(worker, monkeypatch):

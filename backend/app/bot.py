@@ -94,6 +94,25 @@ def sign_in_menu():
     return [[button(SIGN_IN_BUTTON, "login")]]
 
 
+def dashboard_address():
+    configured = os.getenv("DASHBOARD_URL", "").strip().removeprefix("DASHBOARD_URL=").strip()
+    if len(configured) >= 2 and configured[0] in ('"', "'") and configured[-1] == configured[0]:
+        configured = configured[1:-1].strip()
+
+    production_host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+    if production_host:
+        try:
+            address, host = service.normalize_url(configured)
+        except ValueError:
+            pass
+        else:
+            if host not in {"localhost", "127.0.0.1", "::1"}:
+                return address
+        configured = f"https://{production_host}"
+
+    return service.normalize_url(configured or "http://localhost:8000")[0]
+
+
 def capture(db, uid, text, hidden_urls):
     urls = service.extract_urls(text)
     for url in hidden_urls:
@@ -279,10 +298,9 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         )
     if action in {"login", "web"}:
         try:
-            configured, _ = service.normalize_url(os.getenv("DASHBOARD_URL", "http://localhost:8000"))
+            url = urlsplit(dashboard_address())
         except ValueError:
             return Response("Set DASHBOARD_URL to a valid HTTP or HTTPS dashboard address.")
-        url = urlsplit(configured)
         if action == "login" and not url.path.rstrip("/").endswith("/login"):
             url = url._replace(path=url.path.rstrip("/") + "/login")
         params = {} if has_password else {"token": issue_token(db, uid), "setup": "1"}
