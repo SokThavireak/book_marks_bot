@@ -8,8 +8,8 @@ from telegram import InlineKeyboardButton as Button
 
 from . import service
 from .bookmark_titles import bookmark_title
+from .bot_links import dashboard_button
 
-DASHBOARD_BUTTON = "🔗 Open dashboard"
 FOLDER_PAGE_SIZE = 12
 BOOKMARK_PAGE_SIZE = 8
 FOLDER_PROMPT = "Reply with the name of the new folder."
@@ -111,7 +111,7 @@ def bookmarks(db, uid, page=0, *, uncategorized=False):
     rows.append(
         [
             Button("Back to categories", callback_data=_folder_action()),
-            Button(DASHBOARD_BUTTON, callback_data="web"),
+            dashboard_button(),
         ]
     )
     empty = (
@@ -182,7 +182,7 @@ def folder_view(db, uid, key="root", folder_page=0, bookmark_page=0):
     rows.append(
         [
             Button("Back to all bookmarks", callback_data="library:all:0"),
-            Button(DASHBOARD_BUTTON, callback_data="web"),
+            dashboard_button(),
         ]
     )
     return text, rows

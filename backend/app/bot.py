@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
-from urllib.parse import urlencode, urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy import delete, or_, select, update
@@ -39,7 +38,7 @@ from telegram.ext import (
 from app import bot_library, bot_video, service, video_review
 from app.auth import issue_token, mini_app_url, now, sign_out_account
 from app.bookmark_titles import bookmark_title, has_placeholder_title
-from app.bot_library import DASHBOARD_BUTTON
+from app.bot_links import DASHBOARD_BUTTON, dashboard_button, dashboard_link, dashboard_target
 from app.db import SessionLocal
 from app.models import BotLoginPrompt, LoginCredential, User
 from app.page_metadata import PageMetadata, fetch_metadata
@@ -90,7 +89,7 @@ def folder_actions(item_id):
 def filed_bookmark(item, name):
     return Response(
         f"✅ Saved under {name}.\n\n{item['title'][:120]}",
-        [folder_actions(item["id"]), [button(DASHBOARD_BUTTON, "web")]],
+        [folder_actions(item["id"]), [dashboard_button()]],
     )
 
 
@@ -101,7 +100,7 @@ def bookmark_folder_prompt(item_id, error=""):
 
 def menu():
     return [
-        [button(DASHBOARD_BUTTON, "web")],
+        [dashboard_button()],
         [button("My Bookmarks", "bookmarks"), button("Categories", "categories")],
         [button("Help", "help"), button("Sign out", "logout")],
     ]
@@ -109,25 +108,6 @@ def menu():
 
 def sign_in_menu():
     return [[button(SIGN_IN_BUTTON, "login")]]
-
-
-def dashboard_address():
-    configured = os.getenv("DASHBOARD_URL", "").strip().removeprefix("DASHBOARD_URL=").strip()
-    if len(configured) >= 2 and configured[0] in ('"', "'") and configured[-1] == configured[0]:
-        configured = configured[1:-1].strip()
-
-    production_host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
-    if production_host:
-        try:
-            address, host = service.normalize_url(configured)
-        except ValueError:
-            pass
-        else:
-            if host not in {"localhost", "127.0.0.1", "::1"}:
-                return address
-        configured = f"https://{production_host}"
-
-    return service.normalize_url(configured or "http://localhost:8000")[0]
 
 
 def capture(db, uid, text, hidden_urls):
@@ -239,7 +219,7 @@ def capture_regular(db, uid, text, candidates, invalid):
         item, created, suggestions = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
-        actions = [folder_actions(item["id"]), [button(DASHBOARD_BUTTON, "web")]]
+        actions = [folder_actions(item["id"]), [dashboard_button()]]
         if category_name:
             status = (
                 f"✅ Saved under {category_name}."
@@ -264,7 +244,7 @@ def capture_regular(db, uid, text, candidates, invalid):
         action = "pick" if category_name else "batch"
         rows.append([button(f"{i}. {item['domain'][:35]} · {label}", f"{action}:{item['id']}:0")])
         labels.append(f"{i}. {item['title'][:64]} · {category_name or label}")
-    rows.append([button(DASHBOARD_BUTTON, "web")])
+    rows.append([dashboard_button()])
     summary = f"{count} saved · {len(saved) - count} already in your bookmarks."
     if invalid:
         summary += f" Skipped {invalid} invalid."
@@ -313,18 +293,11 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         )
     if account_action or action == "web":
         try:
-            url = urlsplit(dashboard_address())
+            url = dashboard_target()
         except ValueError:
             return Response("Set DASHBOARD_URL to a valid HTTP or HTTPS dashboard address.")
-        if account_action and not url.path.rstrip("/").endswith("/login"):
-            url = url._replace(path=url.path.rstrip("/") + "/login")
-        params = {} if has_password else {"token": issue_token(db, uid), "setup": "1"}
-        if url.hostname == "localhost":
-            # Telegram URL buttons accept the numeric loopback address as a host.
-            address = f"127.0.0.1:{url.port}" if url.port else "127.0.0.1"
-            url = url._replace(netloc=address)
-            params["return_to_localhost"] = "1"
-        link = url._replace(fragment=urlencode(params)).geturl()
+        setup_token = None if has_password else issue_token(db, uid)
+        link = dashboard_link(url, login=account_action, setup_token=setup_token)
         if not has_password:
             message = "Create your username and password on the dashboard. This setup link expires in five minutes."
         elif action == "create_account":
@@ -335,7 +308,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             message = "You’re already signed in to the bot."
         else:
             message = "Open your dashboard."
-        if url.hostname in {"127.0.0.1", "::1"}:
+        if url.hostname in {"localhost", "127.0.0.1", "::1"}:
             message += " Open it in Telegram on this computer."
         label = "Create account" if action == "create_account" and not has_password else DASHBOARD_BUTTON
         rows = [[Button(label, url=link)]]
@@ -418,7 +391,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             f"Search results ({total})"
             + "\n\n"
             + "\n".join(f"{n}. {b['title'][:100]}\n{b['url'][:200]}" for n, b in enumerate(items, 1)),
-            [[button(DASHBOARD_BUTTON, "web")]],
+            [[dashboard_button()]],
         )
     if re.fullmatch(r"(batch|pick|set):[1-9][0-9]{0,17}:[0-9]{1,18}", action):
         command, item_id, value = action.split(":")

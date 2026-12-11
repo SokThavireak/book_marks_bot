@@ -617,6 +617,28 @@ def test_dashboard_callback_uses_clickable_loopback_address(worker, monkeypatch)
 
 
 @pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("https://dashboard.example/", "https://dashboard.example/"),
+        ("http://localhost:8000", "http://127.0.0.1:8000/#return_to_localhost=1"),
+    ],
+)
+def test_dashboard_buttons_open_the_site_directly(worker, monkeypatch, configured, expected):
+    monkeypatch.setenv("DASHBOARD_URL", configured)
+    monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
+    for message in ("/start", "https://github.com/example/work", "/bookmarks", "/categories", "/search github"):
+        reply = deliver(message).await_args
+        dashboard = next(
+            button
+            for row in reply.kwargs["reply_markup"].inline_keyboard
+            for button in row
+            if button.text.endswith("Open dashboard")
+        )
+        assert dashboard.url == expected
+        assert dashboard.callback_data is None
+
+
+@pytest.mark.parametrize(
     ("configured", "production_host", "expected"),
     [
         (' DASHBOARD_URL="https://dashboard.example"\n', "", "https://dashboard.example/login"),
