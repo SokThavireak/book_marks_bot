@@ -68,6 +68,24 @@ def test_session_lifecycle(store):
         assert db.scalar(select(UserSession)) is None
 
 
+def test_telegram_web_session_uses_a_partitioned_cookie(store):
+    login(store, 100)
+    client = TestClient(app, base_url="https://dashboard.example")
+    credentials = {"username": "reader100", "password": PASSWORD}
+    headers = {"X-Bookmark-Embedded": "1", "Sec-Fetch-Site": "same-origin"}
+    response = client.post("/api/v1/auth/login", json=credentials, headers=headers)
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"].lower()
+    assert all(attribute in cookie for attribute in ("partitioned", "samesite=none", "secure", "httponly"))
+    assert client.get("/api/v1/auth/me", headers=headers).json()["username"] == "reader100"
+    assert client.get("/api/v1/auth/me").status_code == 401
+    headers["X-CSRF-Token"] = response.json()["csrf_token"]
+    logout = client.post("/api/v1/auth/logout", headers=headers)
+    assert logout.status_code == 204
+    assert "partitioned" in logout.headers["set-cookie"].lower()
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+
+
 @pytest.mark.parametrize("source", ["telegram", "dashboard"])
 def test_sign_out_revokes_both_sides_for_only_the_active_account(store, source):
     from app import bot

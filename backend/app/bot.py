@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy import delete, or_, select, update
@@ -38,7 +39,13 @@ from telegram.ext import (
 from app import bot_library, bot_video, service, video_review
 from app.auth import issue_token, mini_app_url, now, sign_out_account
 from app.bookmark_titles import bookmark_title, has_placeholder_title
-from app.bot_links import DASHBOARD_BUTTON, dashboard_button, dashboard_link, dashboard_target
+from app.bot_links import (
+    DASHBOARD_BUTTON,
+    dashboard_button,
+    dashboard_link,
+    dashboard_target,
+    telegram_dashboard_url,
+)
 from app.db import SessionLocal
 from app.models import BotLoginPrompt, LoginCredential, User
 from app.page_metadata import PageMetadata, fetch_metadata
@@ -296,8 +303,6 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             url = dashboard_target()
         except ValueError:
             return Response("Set DASHBOARD_URL to a valid HTTP or HTTPS dashboard address.")
-        setup_token = None if has_password else issue_token(db, uid)
-        link = dashboard_link(url, login=account_action, setup_token=setup_token)
         if not has_password:
             message = "Create your username and password on the dashboard. This setup link expires in five minutes."
         elif action == "create_account":
@@ -310,8 +315,13 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             message = "Open your dashboard."
         if url.hostname in {"localhost", "127.0.0.1", "::1"}:
             message += " Open it in Telegram on this computer."
-        label = "Create account" if action == "create_account" and not has_password else DASHBOARD_BUTTON
-        rows = [[Button(label, url=link)]]
+        if account_action:
+            setup_token = None if has_password else issue_token(db, uid)
+            link = dashboard_link(url, login=True, setup_token=setup_token)
+            label = "Create account" if action == "create_account" and not has_password else DASHBOARD_BUTTON
+            rows = [[Button(label, url=link)]]
+        else:
+            rows = [[dashboard_button(url)]]
         if action == "login" and not needs_login:
             rows.extend(menu()[1:])
         return Response(
@@ -649,7 +659,11 @@ async def configure_chat_menu(bot):
         scope=BotCommandScopeAllPrivateChats(),
     )
     url = mini_app_url()
-    menu = MenuButtonWebApp(text="Open", web_app=WebAppInfo(url)) if url else MenuButtonCommands()
+    menu = (
+        MenuButtonWebApp(text="Open", web_app=WebAppInfo(telegram_dashboard_url(urlsplit(url))))
+        if url
+        else MenuButtonCommands()
+    )
     await bot.set_chat_menu_button(menu_button=menu)
 
 

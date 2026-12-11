@@ -1,6 +1,39 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 
+test("signs in and keeps the session inside Telegram Web", async ({ page }, info) => {
+  const userId = info.project.name === "Mobile" ? 711 : 712;
+  const username = `telegram${userId}`;
+  const password = "correct horse battery staple";
+  execFileSync(process.env.BOOKMARK_TEST_PYTHON!, ["-c", `
+from app import auth, service
+from app.db import SessionLocal
+with SessionLocal() as db:
+    user = service.get_or_create_user(db, ${userId})
+    assert auth.set_up_password(db, auth.issue_token(db, user.id), ${JSON.stringify(username)}, ${JSON.stringify(password)})
+`]);
+  const telegramUrl = "https://web.telegram.org/";
+  const dashboardOrigin = "https://bookmark.test";
+  await page.route(`${dashboardOrigin}/**`, async route => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({ url: `http://127.0.0.1:8176${url.pathname}${url.search}` });
+    await route.fulfill({ response });
+  });
+  await page.route(telegramUrl, route => route.fulfill({
+    contentType: "text/html",
+    body: `<iframe title="Smart Bookmark" src="${dashboardOrigin}/telegram"></iframe>`,
+  }));
+  await page.goto(telegramUrl);
+  const dashboard = page.frameLocator('iframe[title="Smart Bookmark"]');
+  await dashboard.getByLabel("Username").fill(username);
+  await dashboard.getByLabel("Password", { exact: true }).fill(password);
+  await dashboard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "All bookmarks" })).toBeVisible();
+  await page.reload();
+  await expect(dashboard.getByRole("heading", { name: "All bookmarks" })).toBeVisible();
+  expect(page.context().pages()).toHaveLength(1);
+});
+
 test("updates the open dashboard after a Telegram capture", async ({ page }, info) => {
   const python = process.env.BOOKMARK_TEST_PYTHON!;
   const telegramId = info.project.name === "Mobile" ? 701 : 702;

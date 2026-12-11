@@ -64,7 +64,7 @@ Hover over a video preview in the dashboard or select **Play preview**. Supporte
 
 For regular websites, hover over or select **Preview page** on the card to see the page's public image, title and summary when available. Select **Open website** to visit the full page.
 
-The **Menu** button beside Telegram's message field lists these commands. To replace it with **Open**, host the dashboard and its API on a reachable HTTPS address and set `TELEGRAM_MINI_APP_URL` for the bot worker. Set `COOKIE_SECURE=true` for the API, rebuild the dashboard and restart both processes. The worker registers the menu with Telegram on startup.
+With a hosted HTTPS dashboard, **Open dashboard** buttons launch the dashboard inside Telegram as a Mini App. The **Menu** button beside Telegram's message field lists commands. Set `TELEGRAM_MINI_APP_URL` to the dashboard's HTTPS origin if you also want that menu to show **Open**. Set `COOKIE_SECURE=true` for the API. The worker registers the menu with Telegram on startup.
 
 ### Docker Compose
 

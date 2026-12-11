@@ -20,6 +20,8 @@ from .models import LoginCredential, User
 app = FastAPI(title="Smart Bookmark")
 api = APIRouter(prefix="/api/v1")
 COOKIE = "bookmark_session"
+EMBEDDED_COOKIE = "__Host-bookmark_embedded_session"
+TELEGRAM_PAGE = "/telegram"
 ItemId = Annotated[int, PathParam(gt=0, le=schemas.MAX_ID)]
 
 
@@ -75,14 +77,21 @@ async def protect_requests(request: Request, call_next):
     response = await call_next(request)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path == TELEGRAM_PAGE:
+        response.headers["Content-Security-Policy"] = "frame-ancestors https://web.telegram.org"
+    else:
+        response.headers["X-Frame-Options"] = "DENY"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
 
+def session_cookie_name(request: Request):
+    return EMBEDDED_COOKIE if request.headers.get("X-Bookmark-Embedded") == "1" else COOKIE
+
+
 def identity(request: Request, db: DB):
-    raw = request.cookies.get(COOKIE, "")
+    raw = request.cookies.get(session_cookie_name(request), "")
     session = auth.session_for(db, raw) if 0 < len(raw) < 128 else None
     if session is None:
         raise HTTPException(401, "Sign in to your dashboard.")
@@ -118,7 +127,7 @@ def exchange(payload: schemas.Token, request: Request, response: Response, db: D
     if claimed is None:
         raise HTTPException(401, "This login link has expired or has already been used.")
     user_id, raw = claimed
-    return sign_in(response, db, user_id, raw)
+    return sign_in(request, response, db, user_id, raw)
 
 
 @api.post("/auth/setup")
@@ -132,7 +141,7 @@ def password_setup(payload: schemas.PasswordSetup, request: Request, response: R
     if claimed is None:
         raise HTTPException(401, "This setup link is unavailable. Send /create_account to your Telegram bot for a fresh link.")
     user_id, raw = claimed
-    return sign_in(response, db, user_id, raw)
+    return sign_in(request, response, db, user_id, raw)
 
 
 @api.post("/auth/login")
@@ -143,36 +152,46 @@ def password_login(payload: schemas.PasswordLogin, request: Request, response: R
     if claimed is None:
         raise HTTPException(401, "The username or password is incorrect.")
     user_id, raw = claimed
-    return sign_in(response, db, user_id, raw)
+    return sign_in(request, response, db, user_id, raw)
 
 
-def sign_in(response, db, user_id, raw):
+def set_session_cookie(request, response, raw, max_age):
+    name = session_cookie_name(request)
+    embedded = name == EMBEDDED_COOKIE
     response.set_cookie(
-        COOKIE,
+        name,
         raw,
-        max_age=14 * 86400,
+        max_age=max_age,
         httponly=True,
-        secure=auth.secure_cookie(),
-        samesite="lax",
+        secure=embedded or auth.secure_cookie(),
+        samesite="none" if embedded else "lax",
         path="/",
     )
+    if embedded:
+        # The production Python version predates SimpleCookie's Partitioned attribute.
+        header, cookie = response.raw_headers[-1]
+        response.raw_headers[-1] = header, cookie + b"; Partitioned"
+
+
+def sign_in(request, response, db, user_id, raw):
+    set_session_cookie(request, response, raw, 14 * 86400)
     return profile(db, user_id, raw)
 
 
 @api.get("/auth/me")
 def me(request: Request, db: DB, session: Current):
-    return profile(db, session.user_id, request.cookies[COOKIE])
+    return profile(db, session.user_id, request.cookies[session_cookie_name(request)])
 
 
 @api.post("/auth/logout", status_code=204)
-def logout(response: Response, db: DB, session: Current):
+def logout(request: Request, response: Response, db: DB, session: Current):
     user = db.get(User, session.user_id)
     if user.telegram_id > 0:
         auth.sign_out_account(db, user.id)
     else:
         db.delete(session)
         db.commit()
-    response.delete_cookie(COOKIE, path="/", secure=auth.secure_cookie(), httponly=True, samesite="lax")
+    set_session_cookie(request, response, "", 0)
 
 
 @api.get("/search")
@@ -333,8 +352,9 @@ app.include_router(api)
 assets = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if assets.is_dir():
 
+    @app.get(TELEGRAM_PAGE, include_in_schema=False)
     @app.get("/login", include_in_schema=False)
-    def login_page():
+    def dashboard_page():
         return FileResponse(assets / "index.html")
 
     app.mount("/", StaticFiles(directory=assets, html=True), name="dashboard")

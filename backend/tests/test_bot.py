@@ -597,7 +597,7 @@ def test_private_auth_and_rate_limit(worker, monkeypatch):
     login = deliver("/web")
     link = login.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
     assert link.text == "🔗 Open dashboard"
-    assert link.url == "https://dashboard.example/"
+    assert link.web_app.url == "https://dashboard.example/telegram"
     assert "#token" not in login.await_args.args[0]
     assert login.await_args.kwargs["protect_content"]
     assert login.await_args.kwargs["disable_web_page_preview"]
@@ -617,13 +617,13 @@ def test_dashboard_callback_uses_clickable_loopback_address(worker, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("configured", "expected"),
+    ("configured", "expected", "in_telegram"),
     [
-        ("https://dashboard.example/", "https://dashboard.example/"),
-        ("http://localhost:8000", "http://127.0.0.1:8000/#return_to_localhost=1"),
+        ("https://dashboard.example/", "https://dashboard.example/telegram", True),
+        ("http://localhost:8000", "http://127.0.0.1:8000/#return_to_localhost=1", False),
     ],
 )
-def test_dashboard_buttons_open_the_site_directly(worker, monkeypatch, configured, expected):
+def test_dashboard_buttons_open_the_site_directly(worker, monkeypatch, configured, expected, in_telegram):
     monkeypatch.setenv("DASHBOARD_URL", configured)
     monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
     for message in ("/start", "https://github.com/example/work", "/bookmarks", "/categories", "/search github"):
@@ -634,7 +634,11 @@ def test_dashboard_buttons_open_the_site_directly(worker, monkeypatch, configure
             for button in row
             if button.text.endswith("Open dashboard")
         )
-        assert dashboard.url == expected
+        if in_telegram:
+            assert dashboard.web_app.url == expected
+            assert dashboard.url is None
+        else:
+            assert dashboard.url == expected
         assert dashboard.callback_data is None
 
 
@@ -816,6 +820,6 @@ def test_configures_native_chat_menu(monkeypatch, url):
     menu = telegram.set_chat_menu_button.await_args.kwargs["menu_button"]
     if url.startswith("https:"):
         assert isinstance(menu, MenuButtonWebApp)
-        assert menu.text == "Open" and menu.web_app.url == url
+        assert menu.text == "Open" and menu.web_app.url == "https://dashboard.example/telegram"
     else:
         assert isinstance(menu, MenuButtonCommands)

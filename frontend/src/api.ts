@@ -54,6 +54,9 @@ export async function apiResponse(
   signal?: AbortSignal,
 ): Promise<Response> {
   const headers: Record<string, string> = {};
+  if (typeof window !== "undefined" && window.self !== window.top && window.location.pathname === "/telegram") {
+    headers["X-Bookmark-Embedded"] = "1";
+  }
   if (accountId !== undefined) headers["X-Bookmark-User"] = String(accountId);
   if (data !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrf) headers["X-CSRF-Token"] = csrf;

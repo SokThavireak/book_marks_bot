@@ -3,7 +3,7 @@
 import os
 from urllib.parse import urlencode, urlsplit
 
-from telegram import InlineKeyboardButton
+from telegram import InlineKeyboardButton, WebAppInfo
 
 from .url_parser import normalize_url
 
@@ -42,9 +42,18 @@ def dashboard_link(url, *, login=False, setup_token=None):
     return url._replace(fragment=urlencode(params)).geturl()
 
 
-def dashboard_button():
+def telegram_dashboard_url(url):
+    path = url.path.rstrip("/").removesuffix("/login")
+    if not path.endswith("/telegram"):
+        path += "/telegram"
+    return url._replace(path=path, fragment="").geturl()
+
+
+def dashboard_button(target=None):
     try:
-        link = dashboard_link(dashboard_target())
+        target = target if target is not None else dashboard_target()
     except ValueError:
         return InlineKeyboardButton(DASHBOARD_BUTTON, callback_data="web")
-    return InlineKeyboardButton(DASHBOARD_BUTTON, url=link)
+    if target.scheme == "https" and target.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return InlineKeyboardButton(DASHBOARD_BUTTON, web_app=WebAppInfo(telegram_dashboard_url(target)))
+    return InlineKeyboardButton(DASHBOARD_BUTTON, url=dashboard_link(target))
