@@ -1,0 +1,127 @@
+# Smart Telegram Bookmark Manager
+
+Send a link in a private Telegram chat, then use the dashboard to find it again. The bot reads public page previews and automatically files clear matches into existing categories. The web app and the worker share one database.
+
+View the seeded demo on [desktop](docs/dashboard-desktop.png) and [mobile](docs/dashboard-mobile.png).
+
+## Run locally on Windows
+
+Run these commands in PowerShell from the project root. Install Python 3.12 or later, Node.js 22 and Git first. Set `DATABASE_URL` in the root `.env` to the PostgreSQL connection URL shared by the web app and bot.
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+py -3 -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend/requirements-dev.txt
+.\.venv\Scripts\alembic -c backend/alembic.ini upgrade head
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python -m uvicorn app.main:app --port 8000 --reload --reload-dir backend --no-access-log
+```
+
+FastAPI serves the built dashboard at **http://localhost:8000/** and its health check at **http://localhost:8000/health**. Uvicorn reloads the API when Python files under `backend` change.
+
+For live frontend updates, run `npm.cmd --prefix frontend run dev` in a second terminal and open **http://localhost:5173/**. Vite updates the open dashboard when you save frontend files and forwards API requests to port 8000. To have Telegram open this development dashboard, set `DASHBOARD_URL=http://localhost:5173` and restart the bot worker. Restart the Python processes after changing `.env`.
+
+### Try the dashboard without Telegram
+
+In a second terminal at the project root, generate a login link for a dedicated local demo account. This seeds ten sample bookmarks and prints a private link that expires in five minutes. Open the link and select **Sign in**. Run the command again for a fresh link.
+
+To see your Telegram bookmarks, sign in with your username and password. The dashboard refreshes your bookmarks while the tab is visible.
+
+```powershell
+$env:PYTHONPATH = "backend"
+$env:DASHBOARD_URL = "http://localhost:8000"
+.\.venv\Scripts\python -m app.demo
+```
+
+### Connect Telegram
+
+Create a bot with Telegram's **@BotFather** and set `TELEGRAM_BOT_TOKEN` in your local `.env`. Set `DASHBOARD_URL` to the dashboard address reachable from the device opening the link. A localhost address works when you open it on the computer running the server. A phone needs a reachable address. Use HTTPS and `COOKIE_SECURE=true` for a hosted instance.
+
+```powershell
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python -m app.bot
+```
+
+Send `/login` to the bot the first time, then open its private setup link to create your username and password. This connects your credentials to the library owned by your Telegram account. After setup, sign in at `/login` with your credentials. When sign-in succeeds, the bot unlocks and updates its sign-in message with the bookmark menu. To show the Telegram setup link on the dashboard login page, set `VITE_TELEGRAM_BOT_USERNAME` to your public bot username in `frontend/.env.local` and rebuild the frontend. Omit the leading `@`.
+
+Tap **Sign out** in the bot menu, send `/logout`, or use **Sign out** in the dashboard profile. Either action signs the same account out of Telegram and all its dashboard sessions. Signing in with your username and password restores access in both places.
+
+Paste or forward links to save them. Tap **Change category** to move an auto-filed link. If the bot is unsure, it saves the link uncategorized and offers a category picker. Private pages, pages that require JavaScript, and some social share links may only provide URL clues. Other commands include `/help`, `/bookmarks`, `/categories`, `/search keyword` and `/stats`. Run one polling worker per bot token.
+
+**Browse by source.** The dashboard's **Sources** and the bot's **Categories** (`/categories`) start with sites such as Facebook and YouTube. Open a source, then follow its topic folders one level at a time. Unfiled links appear directly in their source. **My Bookmarks** (`/bookmarks`) lists all saved links. Use **All topics** in Telegram for empty or unassigned topic folders. Tap **New folder**, or send `/newfolder IT / Coding`, to create a topic that you can assign to a bookmark from any source.
+
+**Video topic review.** Send a Facebook video, TikTok clip or Instagram Reel in a private bot chat. The bot saves the link first, analyzes accessible media, and sends a proposed folder. A programming lesson can suggest **Information Technology / Coding**. Choose **Accept folder**, **Change folder**, or **Skip topic filing**. Accepting saves the topic and available summary to the bookmark. If the platform blocks playback, the bot labels suggestions based on page or caption text. You can send a video file up to 20 MiB with the original link in its Telegram caption to retry with the footage.
+
+Accepting or skipping a topic shows the next ready video review. Send `/topics` to reopen the next pending review from your private library.
+
+Your fifth distinct TikTok video creates your **TikTok** source folder. The same rule applies separately to Instagram Reels. Source folders include reviewed and pending clips, while accepted topics remain searchable across platforms. Other sites retain the six-link automatic filing rule. See [local video analysis and model setup](docs/VIDEO_ANALYSIS.md) for supported formats, evidence types and limits.
+
+Leave a bookmark's title blank to use the public video or webpage title. The bot can use a Telegram caption for a single video when its public title is unavailable. If the page has a generic title, the app can build a readable name from its address, such as **YouTube Login**.
+
+Hover over a video preview in the dashboard or select **Play preview**. Supported YouTube, public TikTok, Facebook Reel and direct video previews play muted. The five seconds are measured from the video itself, so time spent loading doesn’t cut the preview short. If a preview is unavailable, use the bookmark title to open the original video.
+
+For regular websites, hover over or select **Preview page** on the card to see the page's public image, title and summary when available. Select **Open website** to visit the full page.
+
+The **Menu** button beside Telegram's message field lists these commands. To replace it with **Open**, host the dashboard and its API on a reachable HTTPS address and set `TELEGRAM_MINI_APP_URL` for the bot worker. Set `COOKIE_SECURE=true` for the API, rebuild the dashboard and restart both processes. The worker registers the menu with Telegram on startup.
+
+### Docker Compose
+
+With Docker Compose installed, set `DATABASE_URL` in the root `.env` to your PostgreSQL connection URL, then run from the repository root. The Docker image builds React from `frontend/` and serves it alongside FastAPI from `backend/`. The web service binds to the local computer. A migration job prepares PostgreSQL before the web app and bot start.
+
+```powershell
+docker compose up --build -d web
+docker compose exec web python -m app.demo
+```
+
+To include the configured Telegram worker, run `docker compose --profile telegram up --build -d`. Use `docker compose --profile telegram down` to stop the services. PostgreSQL keeps the data between starts. For a custom dashboard origin in Compose, set `COMPOSE_DASHBOARD_URL`.
+
+### Deploy Docker to Vercel
+
+The root `vercel.json` builds the dashboard and FastAPI together from `Dockerfile`. It also runs one Telegram polling daemon in Singapore (`sin1`). Vercel Daemons are available in production deployments. The web service and bot share an external PostgreSQL database. [Vercel Docker Compose deployment guide](https://vercel.com/i/can-you-run-docker-compose-on-vercel).
+
+1. From this directory, run `npx.cmd vercel@latest login` and `npx.cmd vercel@latest link` in PowerShell. Select the Vercel project that should host Smart Bookmark.
+2. Create a PostgreSQL database reachable from Vercel, preferably in the same region. In the Vercel project settings, set these production environment variables.
+
+   | Variable | Value |
+   | --- | --- |
+   | `DATABASE_URL` | The provider's PostgreSQL URL. The app accepts `postgresql://`, `postgres://`, and `postgresql+psycopg://`. Keep the provider's TLS options, such as `?sslmode=require`. |
+   | `PORT` | `8000` |
+   | `COOKIE_SECURE` | `true` |
+   | `DASHBOARD_URL` | Your production HTTPS dashboard origin, such as `https://your-project.vercel.app`. |
+   | `TELEGRAM_BOT_TOKEN` | Your Telegram token, entered as a sensitive production variable. |
+   | `TELEGRAM_MINI_APP_URL` | Optional. Use the same HTTPS origin to enable the bot's **Open** menu. |
+
+3. Apply the schema to the hosted database before deploying. Enter the direct PostgreSQL connection URL when prompted. This initializes the schema and leaves any existing local SQLite records in the local file.
+
+   ```powershell
+   $database = Read-Host 'Direct PostgreSQL URL' -AsSecureString
+   $env:DATABASE_URL = [pscredential]::new('postgres', $database).GetNetworkCredential().Password
+   try {
+       .\.venv\Scripts\python -m alembic -c backend/alembic.ini upgrade head
+   } finally {
+       Remove-Item Env:DATABASE_URL
+   }
+   ```
+
+4. Stop any local polling worker using the same Telegram token, then run `npx.cmd vercel@latest deploy --prod`. Open `/health` on the production origin and check for `{"status":"ok"}`. Confirm the Telegram daemon is running in Vercel, then send `/login` to your bot.
+
+## Configuration
+
+| Variable | Local default | Purpose |
+| --- | --- | --- |
+| TELEGRAM_BOT_TOKEN | empty | Required for Telegram polling |
+| DASHBOARD_URL | http://localhost:8000 | Base URL sent by the local bot and demo command |
+| TELEGRAM_MINI_APP_URL | empty | HTTPS dashboard URL for Telegram's **Open** menu |
+| DATABASE_URL | Required | PostgreSQL connection shared by the API, bot and migrations |
+| COOKIE_SECURE | false | Set true for HTTPS |
+| COMPOSE_DASHBOARD_URL | http://localhost:8000 | Dashboard origin inside the Compose configuration |
+
+For PostgreSQL, point the native processes and migrations at the same database. The initial migration seeds all twelve system categories.
+
+## Verification and design
+
+See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md), [product decisions](docs/PRODUCT.md) and the [implementation checklist](docs/CHECKLIST.md). Interactive API documentation is available locally at `/docs`.
+
+# book_marks_bot
