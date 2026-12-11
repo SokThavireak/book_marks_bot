@@ -154,66 +154,86 @@ export function Dashboard({
     return () => clearTimeout(id);
   }, [toast]);
   useEffect(() => {
-    let active = true;
-    let pending = false;
+    const lifetime = new AbortController();
+    let bookmarksPending = false;
+    let summaryPending = false;
+    let lastTotal: number | undefined;
 
-    async function load(visibleLoading: boolean) {
-      if (pending) return;
-      pending = true;
+    function requestSignal() {
+      return AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]);
+    }
+
+    async function loadSummary(reportError = false) {
+      if (summaryPending) return;
+      summaryPending = true;
+      const signal = requestSignal();
+      try {
+        const [cats, sourceGroups, summary] = await Promise.all([
+          api<Category[]>("/categories", "GET", undefined, signal),
+          api<SourceGroup[]>("/sources", "GET", undefined, signal),
+          api<Stats>("/stats", "GET", undefined, signal),
+        ]);
+        if (lifetime.signal.aborted) return;
+        setCategories(cats);
+        setSources(sourceGroups);
+        setStats(summary);
+      } catch (error) {
+        if (!lifetime.signal.aborted && reportError) setToast((error as Error).message);
+      } finally {
+        summaryPending = false;
+      }
+    }
+
+    async function loadBookmarks(visibleLoading = false) {
+      if (bookmarksPending || (query === null && !visibleLoading)) return;
+      bookmarksPending = true;
       if (visibleLoading) {
         setLoading(true);
         setError("");
       }
-      await Promise.all([
-        Promise.all([
-          api<Category[]>("/categories"),
-          api<SourceGroup[]>("/sources"),
-          api<Stats>("/stats"),
-        ])
-          .then(([cats, sourceGroups, summary]) => {
-            if (active) {
-              setCategories(cats);
-              setSources(sourceGroups);
-              setStats(summary);
-            }
-          })
-          .catch((e) => {
-            if (active && visibleLoading) setToast(e.message);
-          }),
-        (query === null
-          ? Promise.resolve({ items: [], total: 0 })
-          : api<{ items: Bookmark[]; total: number }>("/bookmarks?" + query)
-        )
-          .then((result) => {
-            if (active) {
-              setItems(result.items);
-              setTotal(result.total);
-              setError("");
-              if (page > 1 && !result.items.length)
-                setPage(Math.max(1, Math.ceil(result.total / 12)));
-            }
-          })
-          .catch((e) => {
-            if (active && visibleLoading) setError(e.message);
-          })
-          .finally(() => {
-            if (active && visibleLoading) setLoading(false);
-          }),
-      ]);
-      pending = false;
+      try {
+        const result = query === null
+          ? { items: [], total: 0 }
+          : await api<{ items: Bookmark[]; total: number }>("/bookmarks?" + query, "GET", undefined, requestSignal());
+        if (lifetime.signal.aborted) return;
+        setItems(result.items);
+        setTotal(result.total);
+        setError("");
+        if (page > 1 && !result.items.length) setPage(Math.max(1, Math.ceil(result.total / 12)));
+        if (lastTotal !== undefined && lastTotal !== result.total) void loadSummary();
+        lastTotal = result.total;
+      } catch (error) {
+        if (!lifetime.signal.aborted && visibleLoading) setError((error as Error).message);
+      } finally {
+        if (!lifetime.signal.aborted && visibleLoading) setLoading(false);
+        bookmarksPending = false;
+      }
     }
 
     function syncVisibleDashboard() {
-      if (document.visibilityState === "visible") void load(false);
+      if (document.visibilityState !== "visible") return;
+      void loadBookmarks();
+      void loadSummary();
     }
 
-    void load(true);
-    const timer = window.setInterval(syncVisibleDashboard, 5000);
+    void loadSummary(true);
+    void loadBookmarks(true);
+    const bookmarksTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadBookmarks();
+    }, 2000);
+    const summaryTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadSummary();
+    }, 15000);
     document.addEventListener("visibilitychange", syncVisibleDashboard);
+    window.addEventListener("focus", syncVisibleDashboard);
+    window.addEventListener("pageshow", syncVisibleDashboard);
     return () => {
-      active = false;
-      window.clearInterval(timer);
+      lifetime.abort();
+      window.clearInterval(bookmarksTimer);
+      window.clearInterval(summaryTimer);
       document.removeEventListener("visibilitychange", syncVisibleDashboard);
+      window.removeEventListener("focus", syncVisibleDashboard);
+      window.removeEventListener("pageshow", syncVisibleDashboard);
     };
   }, [query, refresh, page]);
   function reload(message: string) {

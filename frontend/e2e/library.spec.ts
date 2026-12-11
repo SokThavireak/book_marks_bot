@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 
-test("signs in and keeps the session inside Telegram Web", async ({ page }, info) => {
+test("keeps the Telegram Web dashboard updated while its stats request is slow", async ({ page }, info) => {
   const userId = info.project.name === "Mobile" ? 711 : 712;
   const username = `telegram${userId}`;
   const password = "correct horse battery staple";
@@ -14,8 +14,15 @@ with SessionLocal() as db:
 `]);
   const telegramUrl = "https://web.telegram.org/";
   const dashboardOrigin = "https://bookmark.test";
+  let pauseStats = false;
+  const statsPaused = Promise.withResolvers<void>();
+  const resumeStats = Promise.withResolvers<void>();
   await page.route(`${dashboardOrigin}/**`, async route => {
     const url = new URL(route.request().url());
+    if (pauseStats && url.pathname === "/api/v1/stats") {
+      statsPaused.resolve();
+      await resumeStats.promise;
+    }
     const response = await route.fetch({ url: `http://127.0.0.1:8176${url.pathname}${url.search}` });
     await route.fulfill({ response });
   });
@@ -32,6 +39,30 @@ with SessionLocal() as db:
   await page.reload();
   await expect(dashboard.getByRole("heading", { name: "All bookmarks" })).toBeVisible();
   expect(page.context().pages()).toHaveLength(1);
+  await expect(dashboard.getByRole("heading", { name: "Your bookmarks will appear here" })).toBeVisible();
+  await expect(dashboard.getByText("Total bookmarks").locator("..").locator("strong")).toHaveText("0");
+
+  pauseStats = true;
+  try {
+    const lastBookmarkResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/bookmarks");
+    await dashboard.locator("body").evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await statsPaused.promise;
+    expect((await (await lastBookmarkResponse).json()).total).toBe(0);
+    execFileSync(process.env.BOOKMARK_TEST_PYTHON!, ["-c", `
+from app import bot, service
+from app.db import SessionLocal
+bot.fetch_metadata = lambda url: bot.PageMetadata("Fresh Telegram link")
+with SessionLocal() as db:
+    user = service.get_or_create_user(db, ${userId})
+    assert "Link saved!" in bot.dispatch(db, user.id, "capture", "", "https://example.org/telegram-live", []).text
+`]);
+    await expect(dashboard.getByRole("heading", { name: "Fresh Telegram link" })).toBeVisible({ timeout: 6500 });
+  } finally {
+    pauseStats = false;
+    resumeStats.resolve();
+  }
 });
 
 test("updates the open dashboard after a Telegram capture", async ({ page }, info) => {
