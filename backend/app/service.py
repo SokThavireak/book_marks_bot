@@ -1,0 +1,560 @@
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from .bookmark_sources import (
+    VIDEO_FOLDERS,
+    bookmark_source,
+    clip_identity,
+    library_source,
+    library_source_domains,
+    source_link_identity,
+)
+from .bookmark_titles import bookmark_title, has_placeholder_title
+from .categorization import RULES, classify, rank_categories
+from .models import Bookmark, Category, Tag, User, VideoReview
+from .page_metadata import fetch_metadata
+from .url_parser import (
+    extract_urls,  # noqa: F401 -- shared bot-facing interface
+    normalize_url,
+)
+
+
+class ServiceError(ValueError):
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def seed_categories(db):
+    existing = set(db.scalars(select(Category.name_key).where(Category.user_id.is_(None))))
+    for name, icon, color, *_ in RULES:
+        if name.casefold() not in existing:
+            db.add(Category(name=name, name_key=name.casefold(), icon=icon, color=color))
+    db.commit()
+
+
+def get_or_create_user(db, telegram_id, username=None, first_name=None):
+    query = select(User).where(User.telegram_id == telegram_id)
+    user = db.scalar(query)
+    if user is None:
+        user = User(telegram_id=telegram_id, bot_signed_out=telegram_id > 0)
+        db.add(user)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            user = db.scalars(query).one()
+    user.username = username
+    user.first_name = first_name
+    db.commit()
+    return user
+
+
+def _category_dict(row):
+    return {key: getattr(row, key) for key in ("id", "name", "icon", "color", "user_id", "site_key")}
+
+
+def _tag_dict(row):
+    return {"id": row.id, "name": row.name}
+
+
+def _bookmark_dict(row):
+    fields = ("id", "url", "title", "description", "domain", "category_id", "is_favorite")
+    source = library_source(row.domain)
+    return {
+        **{key: getattr(row, key) for key in fields},
+        "source": {"key": source.key, "name": source.name},
+        "tags": [_tag_dict(t) for t in row.tags],
+        "created_at": row.created_at.replace(tzinfo=UTC).isoformat(),
+    }
+
+
+def _visible(uid):
+    return or_(Category.user_id.is_(None), Category.user_id == uid)
+
+
+def _require(db, model, uid, row_id):
+    item = db.scalar(select(model).where(model.user_id == uid, model.id == row_id))
+    if item is None:
+        raise ServiceError(404, f"{model.__name__} not found.")
+    return item
+
+
+def _name(value):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 80:
+        raise ServiceError(422, "Names must contain 1 to 80 characters.")
+    return value.strip()
+
+
+def _category_id(db, uid, category_id):
+    if (
+        category_id is not None
+        and db.scalar(select(Category.id).where(Category.id == category_id, _visible(uid))) is None
+    ):
+        raise ServiceError(404, "Category not found.")
+    return category_id
+
+
+def _url(url):
+    try:
+        return normalize_url(url)
+    except ValueError as exc:
+        raise ServiceError(422, str(exc)) from exc
+
+
+def list_categories(db, uid):
+    rows = db.scalars(select(Category).where(_visible(uid)).order_by(Category.id))
+    return [_category_dict(row) for row in rows]
+
+
+def list_sources(db, uid):
+    rows = db.execute(
+        select(Bookmark.domain, Bookmark.category_id, Category.site_key)
+        .outerjoin(Category, Category.id == Bookmark.category_id)
+        .where(Bookmark.user_id == uid)
+        .distinct()
+    )
+    groups = {}
+    for domain, category_id, site_key in rows:
+        source = library_source(domain)
+        group = groups.setdefault(
+            source.key,
+            {"key": source.key, "name": source.name, "category_ids": set(), "has_direct_links": False},
+        )
+        if category_id is None or site_key == source.key:
+            group["has_direct_links"] = True
+        else:
+            group["category_ids"].add(category_id)
+    return [
+        {**group, "category_ids": sorted(group["category_ids"])}
+        for group in sorted(groups.values(), key=lambda group: group["name"].casefold())
+    ]
+
+
+def suggest_categories(db, uid, url, context=""):
+    ranked = classify(_url(url)[0], context)
+    defaults = {c["name"]: c for c in list_categories(db, uid) if c["user_id"] is None}
+    return [defaults[name] for name in ranked if name in defaults]
+
+
+def categorize_capture(categories, url, context, page):
+    by_name = {category["name"]: category for category in categories}
+    custom = [category["name"] for category in categories if category["user_id"] is not None]
+    ranked = [
+        (by_name[name], score)
+        for name, score in rank_categories(url, context, page, custom)
+        if name in by_name
+    ]
+    suggested = [category for category, _ in ranked[:3]]
+    if ranked:
+        category, best = ranked[0]
+        runner_up = ranked[1][1] if len(ranked) > 1 else 0
+        if best >= 6 and best - runner_up >= 3:
+            return category["id"], suggested
+    return None, suggested
+
+
+def find_captured_bookmarks(db, uid, normalized_urls):
+    rows = db.scalars(
+        select(Bookmark).where(Bookmark.user_id == uid, Bookmark.normalized_url.in_(normalized_urls))
+    )
+    return {row.normalized_url: _bookmark_dict(row) for row in rows}
+
+
+def _commit(db, message):
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise ServiceError(409, message) from None
+
+
+def _set_category_name(db, uid, row, name):
+    name = _name(name)
+    taken = select(Category.id).where(_visible(uid), Category.name_key == name.casefold())
+    if row.id is not None:
+        taken = taken.where(Category.id != row.id)
+    if db.scalar(taken) is not None or name.casefold() == "uncategorized":
+        raise ServiceError(409, "Category name already exists.")
+    row.name, row.name_key = name, name.casefold()
+
+
+def create_category(db, uid, name, icon="folder", color="#2563EB"):
+    row = Category(user_id=uid, icon=icon, color=color)
+    _set_category_name(db, uid, row, name)
+    db.add(row)
+    _commit(db, "Category name already exists.")
+    return _category_dict(row)
+
+
+def update_category(db, uid, row_id, **fields):
+    row = _require(db, Category, uid, row_id)
+    if "name" in fields:
+        _set_category_name(db, uid, row, fields["name"])
+    for key in ("color", "icon"):
+        if key in fields:
+            setattr(row, key, fields[key])
+    _commit(db, "Category name already exists.")
+    return _category_dict(row)
+
+
+def delete_category(db, uid, row_id):
+    row = _require(db, Category, uid, row_id)
+    affected = select(Bookmark.id).where(Bookmark.user_id == uid, Bookmark.category_id == row_id)
+    db.execute(
+        update(VideoReview)
+        .where(
+            VideoReview.bookmark_id.in_(affected.order_by(Bookmark.id).with_for_update()),
+            VideoReview.state.in_(("draft", "pending")),
+        )
+        .values(state="changed")
+    )
+    if row.site_key:
+        # Removing an automatic folder leaves those links unsorted by the user's choice.
+        db.execute(
+            update(Bookmark)
+            .where(Bookmark.user_id == uid, Bookmark.category_id == row_id)
+            .values(category_chosen=True)
+        )
+    db.delete(row)
+    db.commit()
+    db.expire_all()
+
+
+def list_tags(db, uid):
+    return [
+        _tag_dict(t) for t in db.scalars(select(Tag).where(Tag.user_id == uid).order_by(Tag.name_key))
+    ]
+
+
+def _ensure_tag(db, uid, name):
+    name = _name(name)
+    query = select(Tag).where(Tag.user_id == uid, Tag.name_key == name.casefold())
+    tag = db.scalar(query)
+    if tag is None:
+        try:
+            with db.begin_nested():
+                tag = Tag(user_id=uid, name=name, name_key=name.casefold())
+                db.add(tag)
+                db.flush()
+        except IntegrityError:
+            tag = db.scalars(query).one()
+    return tag
+
+
+def create_tag(db, uid, name):
+    tag = _ensure_tag(db, uid, name)
+    db.commit()
+    return _tag_dict(tag)
+
+
+def delete_tag(db, uid, row_id):
+    db.delete(_require(db, Tag, uid, row_id))
+    db.commit()
+    db.expire_all()
+
+
+def _set_bookmark(db, uid, row, fields, *, automatic_category=False):
+    if "category_id" in fields:
+        row.category_id = _category_id(db, uid, fields["category_id"])
+        row.category_chosen = not automatic_category
+    if "title" in fields:
+        row.title = (fields["title"] or "").strip() or bookmark_title(row.normalized_url)
+    for key in ("description", "is_favorite"):
+        if key in fields:
+            setattr(row, key, fields[key])
+    if "tags" in fields:
+        names = {_name(name).casefold(): _name(name) for name in (fields["tags"] or [])}
+        row.tags = [_ensure_tag(db, uid, name) for name in names.values()]
+
+
+def _source_folder(db, uid, source, eligible):
+    owned = select(Category).where(Category.user_id == uid)
+    folder = db.scalar(owned.where(Category.site_key == source.key))
+    if folder:
+        return folder
+
+    if source.key in VIDEO_FOLDERS:
+        clips = (
+            select(Bookmark.clip_identity)
+            .where(
+                Bookmark.user_id == uid,
+                Bookmark.domain.in_(source.domains),
+                Bookmark.clip_identity.is_not(None),
+            )
+            .distinct()
+            .limit(5)
+        )
+        if len(db.scalars(clips).all()) < 5:
+            return None
+    else:
+        identities = set()
+        for url in db.scalars(select(Bookmark.normalized_url).where(*eligible)):
+            identities.add(source_link_identity(url, source))
+            if len(identities) == 6:
+                break
+        else:
+            return None
+
+    named = db.scalar(owned.where(Category.name_key == source.name.casefold()))
+    if named and named.site_key is not None:
+        return None
+    try:
+        with db.begin_nested():
+            folder = named or Category(
+                user_id=uid,
+                name=source.name,
+                name_key=source.name.casefold(),
+                icon="folder",
+                color="#2563EB",
+            )
+            folder.site_key = source.key
+            db.add(folder)
+    except IntegrityError:
+        # A dashboard category may have claimed the name during this capture.
+        return None
+    return folder
+
+
+def _file_bookmarks_by_source(db, uid, source):
+    eligible = (
+        Bookmark.user_id == uid,
+        Bookmark.domain.in_(source.domains),
+        Bookmark.category_chosen.is_(False),
+    )
+    folder = _source_folder(db, uid, source, eligible)
+    # Clip collections derive their membership from the URL and coexist with
+    # each bookmark's independently chosen or pre-existing topic.
+    if folder and source.key not in VIDEO_FOLDERS:
+        db.execute(
+            update(Bookmark)
+            .where(*eligible, or_(Bookmark.category_id.is_(None), Bookmark.category_id != folder.id))
+            .values(category_id=folder.id)
+        )
+
+
+def create_bookmark(
+    db: Session,
+    uid,
+    url,
+    *,
+    automatic_category=False,
+    read_page_title=False,
+    review_token=None,
+    **fields,
+):
+    normalized, domain = _url(url)
+    query = select(Bookmark).where(Bookmark.user_id == uid, Bookmark.normalized_url == normalized)
+    if read_page_title and not (fields.get("title") or "").strip():
+        existing = db.scalar(query)
+        if existing:
+            return _bookmark_dict(existing), False
+        db.commit()
+        page = fetch_metadata(normalized)
+        fields["title"] = bookmark_title(normalized, page)
+        if page.description and not (fields.get("description") or "").strip():
+            fields["description"] = page.description
+    source = bookmark_source(domain) if automatic_category or "category_id" not in fields else None
+    clip = clip_identity(normalized)
+    if clip:
+        source = bookmark_source(domain)
+    elif source and source.key in VIDEO_FOLDERS:
+        source = None
+    if source:
+        # Serialize auto-filing across concurrent writes for the same owner on PostgreSQL.
+        db.scalar(select(User.id).where(User.id == uid).with_for_update())
+    existing = db.scalar(query)
+    if existing:
+        return _bookmark_dict(existing), False
+    row = Bookmark(
+        user_id=uid,
+        url=url,
+        normalized_url=normalized,
+        domain=domain,
+        clip_identity=clip,
+        title=bookmark_title(normalized),
+    )
+    try:
+        # Claim the unique identity before creating tags or other optional fields.
+        db.add(row)
+        db.flush()
+        _set_bookmark(db, uid, row, fields, automatic_category=automatic_category)
+        if review_token:
+            # Keep this capture unsorted until the owner explicitly chooses a folder.
+            row.category_chosen = True
+            db.add(VideoReview(bookmark_id=row.id, token=review_token, state="draft"))
+        if source:
+            _file_bookmarks_by_source(db, uid, source)
+        db.commit()
+    except ServiceError:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(query)
+        if existing:
+            return _bookmark_dict(existing), False
+        raise ServiceError(409, "Bookmark could not be saved.") from None
+    return _bookmark_dict(row), True
+
+
+def refresh_placeholder_title(db, uid, item_id, normalized, previous, title):
+    if title == previous or not has_placeholder_title(normalized, previous):
+        return False
+    result = db.execute(
+        update(Bookmark)
+        .where(
+            Bookmark.user_id == uid,
+            Bookmark.id == item_id,
+            Bookmark.normalized_url == normalized,
+            Bookmark.title == previous,
+        )
+        .values(title=title)
+    )
+    db.commit()
+    return bool(result.rowcount)
+
+
+def get_bookmark(db, uid, row_id):
+    return _bookmark_dict(_require(db, Bookmark, uid, row_id))
+
+
+def update_bookmark(db, uid, row_id, **fields):
+    try:
+        target = _url(fields["url"]) if "url" in fields else None
+        clip = clip_identity(target[0]) if target else None
+        if clip:
+            db.scalar(select(User.id).where(User.id == uid).with_for_update())
+        row = db.scalar(
+            select(Bookmark)
+            .where(Bookmark.user_id == uid, Bookmark.id == row_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
+            raise ServiceError(404, "Bookmark not found.")
+        if len(fields.get("description") or "") > max(4096, len(row.description or "")):
+            raise ServiceError(422, "Notes exceed the available length.")
+        if "category_id" in fields or "url" in fields:
+            owned = select(Bookmark.id).where(Bookmark.user_id == uid, Bookmark.id == row_id)
+            if "category_id" not in fields:
+                owned = owned.where(Bookmark.url != fields["url"])
+            db.execute(
+                update(VideoReview)
+                .where(VideoReview.bookmark_id.in_(owned), VideoReview.state.in_(("draft", "pending")))
+                .values(state="changed")
+            )
+            db.refresh(row)
+        changed_clip = clip and row.normalized_url != target[0]
+        if target:
+            row.normalized_url, row.domain = target
+            row.clip_identity = clip
+            row.url = fields["url"]
+        _set_bookmark(db, uid, row, fields)
+        if changed_clip:
+            _file_bookmarks_by_source(db, uid, bookmark_source(row.domain))
+        db.commit()
+    except ServiceError:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise ServiceError(409, "This link is already in your bookmarks.") from None
+    return _bookmark_dict(row)
+
+
+def delete_bookmark(db, uid, row_id):
+    db.delete(_require(db, Bookmark, uid, row_id))
+    db.commit()
+
+
+def list_bookmarks(
+    db,
+    uid,
+    q="",
+    category_id=None,
+    uncategorized=False,
+    favorite=None,
+    sort="newest",
+    offset=0,
+    limit=50,
+    recent=False,
+    source=None,
+    source_root=False,
+):
+    query = select(Bookmark).where(Bookmark.user_id == uid)
+    if source:
+        query = query.where(Bookmark.domain.in_(library_source_domains(source)))
+    if recent:
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=7)
+        query = query.where(Bookmark.created_at >= cutoff)
+    if uncategorized:
+        query = query.where(Bookmark.category_id.is_(None))
+    elif category_id is not None and source:
+        query = query.where(Bookmark.category_id == category_id)
+    elif category_id is not None:
+        folder = db.scalar(select(Category).where(Category.id == category_id, Category.user_id == uid))
+        if folder and folder.site_key in VIDEO_FOLDERS:
+            site = bookmark_source(folder.site_key)
+            query = query.where(
+                or_(
+                    Bookmark.category_id == category_id,
+                    Bookmark.domain.in_(site.domains) & Bookmark.clip_identity.is_not(None),
+                )
+            )
+        else:
+            query = query.where(Bookmark.category_id == category_id)
+    elif source and source_root:
+        source_categories = select(Category.id).where(Category.site_key == source, _visible(uid))
+        query = query.where(
+            or_(Bookmark.category_id.is_(None), Bookmark.category_id.in_(source_categories))
+        )
+    if favorite is not None:
+        query = query.where(Bookmark.is_favorite == favorite)
+    if q and q.strip():
+        key = q.strip()
+        columns = [Bookmark.title, Bookmark.url, Bookmark.domain, Bookmark.description]
+        matches = [col.icontains(key, autoescape=True) for col in columns]
+        category_matches = select(Category.id).where(
+            _visible(uid), Category.name.icontains(key, autoescape=True)
+        )
+        query = query.where(
+            or_(
+                *matches,
+                Bookmark.category_id.in_(category_matches),
+                Bookmark.tags.any(Tag.name.icontains(key, autoescape=True)),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    order = {
+        "newest": Bookmark.created_at.desc(),
+        "oldest": Bookmark.created_at,
+        "title": func.lower(Bookmark.title),
+    }.get(sort)
+    if order is None:
+        raise ServiceError(422, "Unsupported sort order.")
+    rows = db.scalars(query.order_by(order, Bookmark.id.desc()).offset(offset).limit(limit))
+    return [_bookmark_dict(row) for row in rows], total
+
+
+def stats(db, uid):
+    count = func.count
+    total, favorites, uncategorized = db.execute(
+        select(
+            count(),
+            count().filter(Bookmark.is_favorite.is_(True)),
+            count().filter(Bookmark.category_id.is_(None)),
+        )
+        .select_from(Bookmark)
+        .where(Bookmark.user_id == uid)
+    ).one()
+    categories = db.scalar(select(count()).select_from(Category).where(_visible(uid)))
+    return {
+        "total": total,
+        "favorites": favorites,
+        "uncategorized": uncategorized,
+        "categories": categories,
+    }

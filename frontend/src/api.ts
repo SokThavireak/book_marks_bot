@@ -1,0 +1,143 @@
+export interface Category {
+  id: number;
+  name: string;
+  color: string;
+  icon: string;
+  user_id: number | null;
+  site_key: string | null;
+}
+export interface SourceGroup {
+  key: string;
+  name: string;
+  category_ids: number[];
+  has_direct_links: boolean;
+}
+export interface Bookmark {
+  id: number;
+  url: string;
+  title: string;
+  description: string | null;
+  domain: string;
+  source: Pick<SourceGroup, "key" | "name">;
+  category_id: number | null;
+  is_favorite: boolean;
+  tags: { id: number; name: string }[];
+  created_at: string;
+}
+export interface Profile {
+  id: number;
+  first_name: string | null;
+  username: string | null;
+  csrf_token: string;
+}
+export interface Stats {
+  total: number;
+  categories: number;
+  favorites: number;
+  uncategorized: number;
+}
+
+let csrf = "";
+let accountId: number | undefined;
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+export async function apiResponse(
+  path: string,
+  method = "GET",
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (accountId !== undefined) headers["X-Bookmark-User"] = String(accountId);
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET" && csrf) headers["X-CSRF-Token"] = csrf;
+  const response = await fetch("/api/v1" + path, {
+    method,
+    credentials: "same-origin",
+    headers,
+    body: data === undefined ? undefined : JSON.stringify(data),
+    signal,
+  });
+  if (!response.ok) {
+    const details = await response.json().catch(() => ({}));
+    if (response.status === 401 && csrf) {
+      csrf = "";
+      accountId = undefined;
+      window.dispatchEvent(new Event("session-expired"));
+    }
+    throw new ApiError(
+      typeof details.detail === "string"
+        ? details.detail
+        : "Request failed. Please try again.",
+      response.status,
+    );
+  }
+  return response;
+}
+
+export async function api<T>(
+  path: string,
+  method = "GET",
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await apiResponse(path, method, data, signal);
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+export function localhostLoginUrl(href: string): string | undefined {
+  const url = new URL(href);
+  if (url.hostname !== "127.0.0.1") return;
+  const params = new URLSearchParams(url.hash.slice(1));
+  if (params.get("return_to_localhost") !== "1") return;
+  params.delete("return_to_localhost");
+  url.hostname = "localhost";
+  url.hash = params.toString();
+  return url.href;
+}
+
+export async function authenticate(path = "/auth/me", data?: object) {
+  const user = await api<Profile>(path, data ? "POST" : "GET", data);
+  accountId = user.id;
+  csrf = user.csrf_token;
+  return user;
+}
+export function parseTags(text: string) {
+  return [
+    ...new Set(
+      text
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+export function bookmarkQuery(
+  query: string,
+  category: string,
+  favorite: boolean,
+  sort: string,
+  page: number,
+  recent = false,
+  source?: { key: string; root: boolean },
+) {
+  const params = new URLSearchParams({
+    sort,
+    page: String(page),
+    page_size: "12",
+  });
+  if (query.trim()) params.set("q", query.trim());
+  if (category) params.set("category_id", category);
+  if (favorite) params.set("favorite", "true");
+  if (recent) params.set("recent", "true");
+  if (source) {
+    params.set("source", source.key);
+    if (source.root) params.set("source_root", "true");
+  }
+  return params.toString();
+}

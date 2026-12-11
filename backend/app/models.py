@@ -1,0 +1,137 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    false,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow():
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+class Created:
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Updated(Created):
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class User(Updated, Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    username: Mapped[str | None] = mapped_column(String(255))
+    first_name: Mapped[str | None] = mapped_column(String(255))
+    bot_signed_out: Mapped[bool] = mapped_column(server_default=false())
+
+
+class LoginCredential(Created, Base):
+    __tablename__ = "login_credentials"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    username: Mapped[str] = mapped_column(String(32), unique=True)
+    salt: Mapped[bytes] = mapped_column(LargeBinary(16))
+    password_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
+
+
+class BotLoginPrompt(Base):
+    __tablename__ = "bot_login_prompts"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    message_id: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime]
+    signed_in: Mapped[bool] = mapped_column(server_default=false())
+
+
+class Category(Created, Base):
+    __tablename__ = "categories"
+    __table_args__ = (
+        UniqueConstraint("user_id", "name_key"),
+        Index("uq_categories_user_site", "user_id", "site_key", unique=True),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    name_key: Mapped[str] = mapped_column(String(240))
+    icon: Mapped[str] = mapped_column(String(64))
+    color: Mapped[str] = mapped_column(String(16))
+    site_key: Mapped[str | None] = mapped_column(String(253))
+
+
+class Tag(Created, Base):
+    __tablename__ = "tags"
+    __table_args__ = (UniqueConstraint("user_id", "name_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    name_key: Mapped[str] = mapped_column(String(240))
+
+
+bookmark_tags = Table(
+    "bookmark_tags",
+    Base.metadata,
+    Column("bookmark_id", ForeignKey("bookmarks.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
+class Bookmark(Updated, Base):
+    __tablename__ = "bookmarks"
+    __table_args__ = (
+        UniqueConstraint("user_id", "normalized_url"),
+        Index("ix_bookmarks_owner_created", "user_id", "created_at"),
+        Index("ix_bookmarks_owner_domain", "user_id", "domain"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(Text)
+    normalized_url: Mapped[str] = mapped_column(Text)
+    clip_identity: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(String(512))
+    description: Mapped[str | None] = mapped_column(Text)
+    domain: Mapped[str] = mapped_column(String(255))
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="SET NULL"), index=True
+    )
+    category_chosen: Mapped[bool] = mapped_column(server_default=false())
+    is_favorite: Mapped[bool] = mapped_column(default=False)
+    tags: Mapped[list[Tag]] = relationship(secondary=bookmark_tags, lazy="selectin", order_by=Tag.name)
+
+
+class VideoReview(Base):
+    __tablename__ = "video_reviews"
+    bookmark_id: Mapped[int] = mapped_column(
+        ForeignKey("bookmarks.id", ondelete="CASCADE"), primary_key=True
+    )
+    token: Mapped[str] = mapped_column(String(32), unique=True)
+    state: Mapped[str] = mapped_column(String(16))
+    summary: Mapped[str | None] = mapped_column(Text)
+    category_name: Mapped[str | None] = mapped_column(String(80))
+    basis: Mapped[str | None] = mapped_column(String(120))
+
+
+class Capability:
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+
+
+class LoginToken(Capability, Base):
+    __tablename__ = "login_tokens"
+    used_at: Mapped[datetime | None]
+
+
+class UserSession(Capability, Created, Base):
+    __tablename__ = "sessions"

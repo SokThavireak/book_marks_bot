@@ -1,0 +1,693 @@
+"""Private Telegram conversations. Run with python -m app.bot after migrations."""
+
+import asyncio
+import logging
+import os
+import re
+import time
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import timedelta
+from urllib.parse import urlencode, urlsplit
+
+from dotenv import load_dotenv
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from telegram import (
+    BotCommand,
+    BotCommandScopeAllPrivateChats,
+    ForceReply,
+    InlineKeyboardMarkup,
+    MenuButtonCommands,
+    MenuButtonWebApp,
+    MessageEntity,
+    Update,
+    WebAppInfo,
+)
+from telegram import InlineKeyboardButton as Button
+from telegram.error import BadRequest, Forbidden, InvalidToken, RetryAfter, TelegramError
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from app import bot_library, bot_video, service, video_review
+from app.auth import issue_token, mini_app_url, now, sign_out_account
+from app.bookmark_titles import bookmark_title, has_placeholder_title
+from app.bot_library import DASHBOARD_BUTTON
+from app.db import SessionLocal
+from app.models import BotLoginPrompt, LoginCredential, User
+from app.page_metadata import PageMetadata, fetch_metadata
+
+SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
+
+
+class RateLimiter:
+    def __init__(self, maximum=30, window=60):
+        self.maximum = maximum
+        self.window = window
+        self.users = OrderedDict()
+
+    def accept(self, user_id):
+        now = time.monotonic()
+        history = self.users.pop(user_id, deque())
+        while history and history[0] <= now - self.window:
+            history.popleft()
+        self.users[user_id] = history
+        if len(self.users) > 10_000:
+            self.users.popitem(last=False)
+        if len(history) >= self.maximum:
+            return False
+        history.append(now)
+        return True
+
+
+@dataclass
+class Response:
+    text: str
+    rows: list | None = None
+    private_link: bool = False
+    menu_status: tuple[int, bool] | None = None
+    video_jobs: tuple = ()
+    parse_mode: str | None = None
+    force_reply: bool = False
+
+
+def button(label, action):
+    return Button(label, callback_data=action)
+
+
+def menu():
+    return [
+        [button(DASHBOARD_BUTTON, "web")],
+        [button("My Bookmarks", "bookmarks"), button("Categories", "categories")],
+        [button("Help", "help"), button("Sign out", "logout")],
+    ]
+
+
+def sign_in_menu():
+    return [[button(SIGN_IN_BUTTON, "login")]]
+
+
+def capture(db, uid, text, hidden_urls):
+    urls = service.extract_urls(text)
+    for url in hidden_urls:
+        if url not in urls and len(urls) < 20:
+            urls.append(url)
+    candidates = {}
+    invalid = 0
+    for url in urls[:20]:
+        try:
+            normalized, _ = service.normalize_url(url)
+            candidates.setdefault(normalized, url)
+        except ValueError:
+            invalid += 1
+    if not candidates:
+        return Response(
+            "Send or forward a valid HTTP or HTTPS link. You can save up to 20 links per message."
+        )
+
+    video_urls = [url for url in candidates if video_review.video_platform(url)]
+    if video_urls:
+        ordinary = {n: u for n, u in candidates.items() if n not in video_urls}
+        jobs, lines, rows = [], [], []
+        context = text if len(candidates) == 1 else ""
+        for normalized in video_urls:
+            source = video_review.video_platform(normalized)
+            title = bookmark_title(normalized, caption=context)
+            item, created, proposal = video_review.capture_video(
+                db, uid, candidates[normalized], title=title
+            )
+            if (
+                not created
+                and not has_placeholder_title(normalized, title)
+                and service.refresh_placeholder_title(
+                    db, uid, item["id"], normalized, item["title"], title
+                )
+            ):
+                item["title"] = title
+            status = "Link saved" if created else "Already saved"
+            lines.append(f"{status} · {source} · {item['title'][:120]}")
+            if proposal or has_placeholder_title(normalized, item["title"]):
+                jobs.append(
+                    bot_video.Job(uid, item["id"], item["url"], item["title"], context, proposal)
+                )
+        if ordinary:
+            regular = capture_regular(db, uid, "", ordinary, invalid)
+            lines.append(regular.text)
+            rows.extend(regular.rows or [])
+        if any(job.review for job in jobs):
+            lines.append("I’ll send a topic for your approval.")
+        return Response("\n".join(lines)[:4000], rows, video_jobs=tuple(jobs))
+    return capture_regular(db, uid, text, candidates, invalid)
+
+
+def capture_regular(db, uid, text, candidates, invalid):
+    existing = service.find_captured_bookmarks(db, uid, candidates)
+    # Finish the database read before waiting on remote hosts.
+    db.commit()
+    pending = [
+        url
+        for url in candidates
+        if url not in existing or has_placeholder_title(url, existing[url]["title"])
+    ]
+    pages = {}
+    if pending:
+        with ThreadPoolExecutor(max_workers=5) as workers:
+            pages = dict(zip(pending, workers.map(fetch_metadata, pending), strict=True))
+
+    categories = service.list_categories(db, uid)
+    context = text if len(candidates) == 1 else ""
+    saved = []
+    for normalized, url in candidates.items():
+        item = existing.get(normalized)
+        if item is not None:
+            if normalized in pages:
+                title = bookmark_title(normalized, pages[normalized], context)
+                service.refresh_placeholder_title(db, uid, item["id"], normalized, item["title"], title)
+            saved.append((item, False, []))
+            continue
+        page = pages[normalized]
+        category_id, suggestions = service.categorize_capture(categories, normalized, context, page)
+        fields = {
+            "title": bookmark_title(normalized, page, context),
+            "description": page.description or None,
+        }
+        try:
+            item, created = service.create_bookmark(
+                db, uid, url, category_id=category_id, automatic_category=True, **fields
+            )
+        except service.ServiceError as error:
+            if error.status_code != 404:
+                raise
+            # The user's custom category can be deleted while a capture is in progress.
+            item, created = service.create_bookmark(db, uid, url, **fields)
+            suggestions = [category for category in suggestions if category["id"] != category_id]
+        saved.append((item, created, suggestions if created else []))
+
+    if pages:
+        current = service.find_captured_bookmarks(db, uid, candidates)
+        saved = [
+            (current.get(normalized, item), created, suggestions)
+            for normalized, (item, created, suggestions) in zip(candidates, saved, strict=True)
+        ]
+        categories = service.list_categories(db, uid)
+    category_names = {category["id"]: category["name"] for category in categories}
+
+    if len(saved) == 1:
+        item, created, suggestions = saved[0]
+        category_name = category_names.get(item["category_id"])
+        item_text = f"{item['title'][:150]}\n{item['url']}"
+        if category_name:
+            status = (
+                f"✅ Saved under {category_name}."
+                if created
+                else f"This link is already in your bookmarks under {category_name}."
+            )
+            rows = [[button("Change category", f"pick:{item['id']}:0"), button(DASHBOARD_BUTTON, "web")]]
+            return Response(f"{status}\n\n{item_text}", rows)
+        rows = [[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions]
+        picker_label = "Choose another category" if suggestions else "Choose a category"
+        rows += [
+            [button(picker_label, f"pick:{item['id']}:0")],
+            [button(DASHBOARD_BUTTON, "web")],
+        ]
+        status = "✅ Link saved!" if created else "This link is already in your bookmarks."
+        prompt = (
+            "Choose a category, or keep the current one."
+            if not created
+            else "Choose a category or leave it unsorted."
+        )
+        return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
+    count = sum(created for _, created, _ in saved)
+    rows, labels = [], []
+    for i, (item, _, _) in enumerate(saved, 1):
+        category_name = category_names.get(item["category_id"])
+        label = "Change category" if category_name else "Choose a category"
+        action = "pick" if category_name else "batch"
+        rows.append([button(f"{i}. {item['domain'][:35]} · {label}", f"{action}:{item['id']}:0")])
+        labels.append(f"{i}. {item['title'][:64]} · {category_name or label}")
+    rows.append([button(DASHBOARD_BUTTON, "web")])
+    summary = f"{count} saved · {len(saved) - count} already in your bookmarks."
+    if invalid:
+        summary += f" Skipped {invalid} invalid."
+    return Response(summary + "\n\n" + "\n".join(labels), rows)
+
+
+def dispatch(db, uid, action, argument, text, hidden_urls):
+    if action == "start" and argument == "login":
+        action = "login"
+    user = db.get(User, uid)
+    if action == "logout":
+        sign_out_account(db, uid)
+        return Response(
+            "Signed out of Smart Bookmark in Telegram and the dashboard.",
+            sign_in_menu(),
+            menu_status=(uid, False),
+        )
+    has_password = db.get(LoginCredential, uid) is not None
+    needs_login = user.bot_signed_out or not has_password
+    if needs_login and action != "login":
+        prompt = "Welcome to Smart Bookmark!\n\n" if action == "start" else ""
+        return Response(
+            prompt + "You’re signed out. Sign in to view or save bookmarks.",
+            sign_in_menu(),
+            menu_status=(uid, False) if action == "start" else None,
+        )
+    if action in {"start", "library:menu"}:
+        return Response(
+            "Welcome to Smart Bookmark!\n\nSend or forward any link to me. "
+            "I’ll ask you to approve topics for Facebook, TikTok and Instagram videos. "
+            "For other links, I’ll file clear matches automatically.",
+            menu(),
+            menu_status=(uid, True) if action == "start" else None,
+        )
+    if action == "help":
+        return Response(
+            "Send up to 20 HTTP or HTTPS links at once. For Facebook, TikTok and Instagram videos, "
+            "review the suggested topic and tap Accept folder to file it. "
+            "If playback is blocked, send the video with its link in the caption.\n\n"
+            "/bookmarks — all bookmarks\n/categories — browse folders\n/newfolder — create a folder\n"
+            "/search keyword — find links\n/topics — review saved videos\n/stats — bookmark counts\n"
+            "/login — sign in\n/logout — sign out of the bot",
+            menu(),
+        )
+    if action in {"login", "web"}:
+        try:
+            configured, _ = service.normalize_url(os.getenv("DASHBOARD_URL", "http://localhost:8000"))
+        except ValueError:
+            return Response("Set DASHBOARD_URL to a valid HTTP or HTTPS dashboard address.")
+        url = urlsplit(configured)
+        if action == "login" and not url.path.rstrip("/").endswith("/login"):
+            url = url._replace(path=url.path.rstrip("/") + "/login")
+        params = {} if has_password else {"token": issue_token(db, uid), "setup": "1"}
+        if url.hostname == "localhost":
+            # Telegram URL buttons accept the numeric loopback address as a host.
+            address = f"127.0.0.1:{url.port}" if url.port else "127.0.0.1"
+            url = url._replace(netloc=address)
+            params["return_to_localhost"] = "1"
+        link = url._replace(fragment=urlencode(params)).geturl()
+        if not has_password:
+            message = "Create your username and password on the dashboard. This setup link expires in five minutes."
+        elif needs_login:
+            message = "Use your username and password on the dashboard to sign in to the bot too."
+        elif action == "login":
+            message = "You’re already signed in to the bot."
+        else:
+            message = "Open your dashboard."
+        if url.hostname in {"127.0.0.1", "::1"}:
+            message += " Open it in Telegram on this computer."
+        rows = [[Button(DASHBOARD_BUTTON, url=link)]]
+        if action == "login" and not needs_login:
+            rows.extend(menu()[1:])
+        return Response(
+            message,
+            rows,
+            private_link=True,
+            menu_status=(uid, not needs_login) if action == "login" else None,
+        )
+    if match := re.fullmatch(r"vr:new:([A-Za-z0-9_-]{22}):0", action):
+        return Response(bot_video.create_prompt(db, uid, match[1]), force_reply=True)
+    if match := re.fullmatch(r"vr-folder-reply:([A-Za-z0-9_-]{22})", action):
+        token = match[1]
+        text, rows = bot_video.create_review_folder(db, uid, token, argument)
+        if rows is None:
+            return Response(bot_video.create_prompt(db, uid, token, text), force_reply=True)
+        return Response(text, rows)
+    if action.startswith("vr:"):
+        text, rows = bot_video.review_action(db, uid, action)
+        return Response(text, rows)
+    if action == "topics":
+        text, rows = bot_video.review_queue(db, uid)
+        return Response(text, rows)
+    if action == "stats":
+        counts = service.stats(db, uid)
+        return Response(
+            f"{counts['total']} bookmarks · {counts['favorites']} favorites\n"
+            f"{counts['categories']} categories · {counts['uncategorized']} uncategorized"
+        )
+    if action == "categories":
+        text, rows = bot_library.folder_view(db, uid)
+        return Response(text, rows, parse_mode="HTML")
+    if action == "bookmarks":
+        text, rows = bot_library.bookmarks(db, uid)
+        return Response(text, rows, parse_mode="HTML")
+    if match := re.fullmatch(r"library:(all|uncategorized):([0-9]{1,9})", action):
+        view, page = match.groups()
+        text, rows = bot_library.bookmarks(db, uid, int(page), uncategorized=view == "uncategorized")
+        return Response(text, rows, parse_mode="HTML")
+    if match := re.fullmatch(
+        r"library:folder:(root|topics|[0-9a-f]{18}):([0-9]{1,9}):([0-9]{1,9})", action
+    ):
+        key, folders, bookmarks = match.groups()
+        text, rows = bot_library.folder_view(db, uid, key, int(folders), int(bookmarks))
+        return Response(text, rows, parse_mode="HTML")
+    if match := re.fullmatch(r"library:new:(root|topics|[0-9a-f]{18})", action):
+        prompt = bot_library.folder_prompt(db, uid, match[1])
+        if prompt is None:
+            return Response("This folder is unavailable.", [[button("Categories", "categories")]])
+        return Response(prompt, force_reply=True)
+    if action == "newfolder":
+        if not argument:
+            return Response(bot_library.FOLDER_PROMPT, force_reply=True)
+        text, rows = bot_library.create_folder(db, uid, argument)
+        return Response(text, rows)
+    if action == "search":
+        if not argument:
+            return Response("What would you like to find? Try /search design.")
+        items, total = service.list_bookmarks(db, uid, q=argument, limit=8)
+        if not items:
+            return Response("No matching bookmarks.")
+        return Response(
+            f"Search results ({total})"
+            + "\n\n"
+            + "\n".join(f"{n}. {b['title'][:100]}\n{b['url'][:200]}" for n, b in enumerate(items, 1)),
+            [[button(DASHBOARD_BUTTON, "web")]],
+        )
+    if re.fullmatch(r"(batch|pick|set):[1-9][0-9]{0,17}:[0-9]{1,18}", action):
+        command, item_id, value = action.split(":")
+        item = service.get_bookmark(db, uid, int(item_id))
+        categories = service.list_categories(db, uid)
+        if command == "set":
+            cid = int(value) or None
+            category = next((c for c in categories if c["id"] == cid), None)
+            if cid and category is None:
+                return Response("This category is unavailable.")
+            service.update_bookmark(db, uid, int(item_id), category_id=cid)
+            name = category["name"] if category else "Uncategorized"
+            return Response(
+                f"✅ Saved under {name}.\n\n{item['title'][:120]}",
+                [
+                    [
+                        button("Change category", f"pick:{item_id}:0"),
+                        button(DASHBOARD_BUTTON, "web"),
+                    ]
+                ],
+            )
+        if command == "batch":
+            page = PageMetadata(item["title"], item["description"] or "")
+            _, suggestions = service.categorize_capture(categories, item["url"], "", page)
+            if suggestions:
+                rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in suggestions]
+                rows.append([button("Choose another category", f"pick:{item_id}:0")])
+                return Response(f"Choose a category for {item['title'][:120]}", rows)
+        offset = int(value)
+        rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in categories[offset : offset + 8]]
+        navigation = []
+        if offset:
+            navigation.append(button("Previous", f"pick:{item_id}:{max(0, offset - 8)}"))
+        if offset + 8 < len(categories):
+            navigation.append(button("More categories", f"pick:{item_id}:{offset + 8}"))
+        if navigation:
+            rows.append(navigation)
+        rows.append([button("Uncategorized", f"set:{item_id}:0")])
+        return Response(f"Choose a category for {item['title'][:120]}", rows)
+    if action == "capture":
+        return capture(db, uid, text, hidden_urls)
+    return Response("Use /help to see available commands.")
+
+
+def process(sender, action, argument, text, hidden_urls):
+    with SessionLocal() as db:
+        user = service.get_or_create_user(db, sender.id, sender.username, sender.first_name)
+        return dispatch(db, user.id, action, argument, text, hidden_urls)
+
+
+async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, sender = update.effective_chat, update.effective_user
+    query, message = update.callback_query, update.effective_message
+    if not chat or not sender or chat.type != "private" or sender.id != chat.id or not message:
+        if query:
+            await query.answer()
+        return
+    limiter = context.bot_data.setdefault("limiter", RateLimiter())
+    if not limiter.accept(sender.id):
+        if query:
+            await query.answer("Please wait a minute before trying again.")
+        else:
+            await message.reply_text("Please wait a minute before trying again.")
+        return
+    text = message.text or message.caption or ""
+    hidden_urls = []
+    argument = ""
+    if query:
+        await query.answer()
+        action = query.data or ""
+    elif text.startswith("/"):
+        command, _, argument = text.partition(" ")
+        action = command[1:].split("@")[0].lower()
+        argument = argument.strip()
+    else:
+        action = "capture"
+        replied = getattr(message, "reply_to_message", None)
+        author = getattr(replied, "from_user", None)
+        if author and author.id == context.bot.id:
+            prompt = replied.text or ""
+            if prompt == bot_library.FOLDER_PROMPT:
+                action, argument = "newfolder", text.strip()
+            elif prompt.startswith(bot_library.SUBFOLDER_PROMPT):
+                parent = prompt.removeprefix(bot_library.SUBFOLDER_PROMPT)
+                action, argument = "newfolder", f"{parent} / {text.strip()}"
+            elif prompt.startswith(bot_video.CREATE_PROMPT + "\n"):
+                token = prompt.split("\n", 2)[1]
+                action, argument = f"vr-folder-reply:{token}", text.strip()
+        entities = message.entities or message.caption_entities or ()
+        hidden_urls = [e.url for e in entities if e.type == MessageEntity.TEXT_LINK and e.url]
+        # URL entities can omit the scheme when Telegram recognizes a bare domain.
+        for entity in entities:
+            if entity.type == MessageEntity.URL:
+                value = (
+                    message.parse_entity(entity)
+                    if message.text
+                    else message.parse_caption_entity(entity)
+                )
+                if "://" not in value:
+                    hidden_urls.append("https://" + value)
+    try:
+        result = await asyncio.to_thread(process, sender, action, argument, text, hidden_urls)
+    except service.ServiceError:
+        result = Response("That bookmark or category is unavailable. Use /bookmarks to refresh.")
+    markup = InlineKeyboardMarkup(result.rows) if result.rows else None
+    if result.force_reply:
+        markup = ForceReply(input_field_placeholder="Folder name")
+    options = {"reply_markup": markup, "disable_web_page_preview": True}
+    if result.parse_mode:
+        options["parse_mode"] = result.parse_mode
+    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:")):
+        try:
+            await query.edit_message_text(result.text, **options)
+        except BadRequest as error:
+            if "message is not modified" not in str(error).lower():
+                raise
+        return
+    reply = await message.reply_text(result.text, protect_content=result.private_link, **options)
+    if result.video_jobs:
+        await bot_video.schedule(result.video_jobs, message, context, SessionLocal)
+    if result.menu_status is not None:
+        uid, signed_in = result.menu_status
+        await asyncio.to_thread(remember_login_prompt, uid, reply.message_id, signed_in)
+
+
+def prompt_deadline(signed_in):
+    return now() + (timedelta(days=14) if signed_in else timedelta(minutes=5))
+
+
+def remember_login_prompt(user_id, message_id, signed_in):
+    with SessionLocal() as db:
+        db.merge(
+            BotLoginPrompt(
+                user_id=user_id,
+                message_id=message_id,
+                expires_at=prompt_deadline(signed_in),
+                signed_in=signed_in,
+            )
+        )
+        db.commit()
+
+
+def get_login_prompts():
+    with SessionLocal() as db:
+        signed_in = User.bot_signed_out.is_(False) & LoginCredential.user_id.is_not(None)
+        return db.execute(
+            select(
+                BotLoginPrompt.user_id,
+                BotLoginPrompt.message_id,
+                BotLoginPrompt.expires_at,
+                User.telegram_id,
+                signed_in.label("signed_in"),
+            )
+            .join(User, User.id == BotLoginPrompt.user_id)
+            .outerjoin(LoginCredential, LoginCredential.user_id == User.id)
+            .where(
+                or_(
+                    BotLoginPrompt.expires_at <= now(),
+                    BotLoginPrompt.signed_in != signed_in,
+                )
+            )
+            .order_by(BotLoginPrompt.expires_at)
+            .limit(20)
+        ).all()
+
+
+def forget_login_prompt(user_id, message_id):
+    with SessionLocal() as db:
+        db.execute(
+            delete(BotLoginPrompt).where(
+                BotLoginPrompt.user_id == user_id, BotLoginPrompt.message_id == message_id
+            )
+        )
+        db.commit()
+
+
+def mark_menu_updated(user_id, message_id, signed_in):
+    with SessionLocal() as db:
+        db.execute(
+            update(BotLoginPrompt)
+            .where(BotLoginPrompt.user_id == user_id, BotLoginPrompt.message_id == message_id)
+            .values(signed_in=signed_in, expires_at=prompt_deadline(signed_in))
+        )
+        db.commit()
+
+
+async def refresh_login_prompts(bot):
+    for uid, message_id, expires_at, telegram_id, signed_in in await asyncio.to_thread(
+        get_login_prompts
+    ):
+        if expires_at <= now():
+            await asyncio.to_thread(forget_login_prompt, uid, message_id)
+            continue
+        text = (
+            "✅ Signed in. Send a link to save it, or open My Bookmarks."
+            if signed_in
+            else "Signed out of Smart Bookmark. Sign in to view or save bookmarks."
+        )
+        try:
+            await bot.edit_message_text(
+                chat_id=telegram_id,
+                message_id=message_id,
+                text=text,
+                reply_markup=InlineKeyboardMarkup(menu() if signed_in else sign_in_menu()),
+            )
+        except (BadRequest, Forbidden):
+            await asyncio.to_thread(forget_login_prompt, uid, message_id)
+        except RetryAfter as error:
+            delay = error.retry_after
+            return delay.total_seconds() if isinstance(delay, timedelta) else delay
+        except TelegramError:
+            continue
+        else:
+            await asyncio.to_thread(mark_menu_updated, uid, message_id, signed_in)
+    return 2
+
+
+async def watch_login_prompts(bot):
+    while True:
+        try:
+            delay = await refresh_login_prompts(bot)
+        except SQLAlchemyError as error:
+            logging.getLogger(__name__).warning(
+                "Telegram sign-in refresh failed (%s)", type(error).__name__
+            )
+            delay = 5
+        await asyncio.sleep(delay)
+
+
+async def stop_login_watcher(application):
+    task = application.bot_data.pop("login_watcher", None)
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+async def handle_error(update, context):
+    # Telegram exceptions and update representations can contain private URLs.
+    logging.getLogger(__name__).error("Telegram update failed (%s)", type(context.error).__name__)
+
+
+async def configure_chat_menu(bot):
+    await bot.set_my_commands(
+        [
+            BotCommand("start", "Open the bookmark menu"),
+            BotCommand("bookmarks", "Browse all bookmarks"),
+            BotCommand("categories", "Browse category folders"),
+            BotCommand("newfolder", "Create a folder"),
+            BotCommand("topics", "Review saved video topics"),
+            BotCommand("search", "Search bookmarks"),
+            BotCommand("stats", "Show bookmark counts"),
+            BotCommand("login", "Sign in to dashboard"),
+            BotCommand("logout", "Sign out of the bot"),
+            BotCommand("web", "Open dashboard"),
+            BotCommand("help", "Show help"),
+        ],
+        scope=BotCommandScopeAllPrivateChats(),
+    )
+    url = mini_app_url()
+    menu = MenuButtonWebApp(text="Open", web_app=WebAppInfo(url)) if url else MenuButtonCommands()
+    await bot.set_chat_menu_button(menu_button=menu)
+
+
+async def announce_connection(application):
+    try:
+        await configure_chat_menu(application.bot)
+    except TelegramError as error:
+        logging.getLogger(__name__).warning("Telegram menu setup failed (%s)", type(error).__name__)
+    application.bot_data["login_watcher"] = asyncio.create_task(watch_login_prompts(application.bot))
+    print(
+        f"Connected to @{application.bot.username}. Open its Telegram chat and send /start.", flush=True
+    )
+
+
+def main():
+    load_dotenv()
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise SystemExit("Set TELEGRAM_BOT_TOKEN before starting the Telegram worker.")
+    # PTB startup and retry errors can carry credentials in both the message
+    # and its chained exception. Sanitize before any logging handler sees them.
+    original_factory = logging.getLogRecordFactory()
+
+    def safe_record(*args, **kwargs):
+        record = original_factory(*args, **kwargs)
+        if record.name.partition(".")[0] in {"telegram", "httpx", "httpcore", "asyncio"}:
+            record.msg = "Telegram worker library event"
+            record.args = ()
+            record.exc_info = record.exc_text = record.stack_info = None
+        return record
+
+    logging.setLogRecordFactory(safe_record)
+    try:
+        app = (
+            Application.builder()
+            .token(token)
+            .post_init(announce_connection)
+            .post_stop(stop_login_watcher)
+            .post_shutdown(stop_login_watcher)
+            .build()
+        )
+        app.add_handler(CallbackQueryHandler(handle))
+        app.add_handler(
+            MessageHandler(filters.ChatType.PRIVATE & (filters.TEXT | filters.CAPTION), handle)
+        )
+        app.add_error_handler(handle_error)
+        print("Connecting to Telegram...", flush=True)
+        app.run_polling(allowed_updates=["message", "callback_query"])
+    except KeyboardInterrupt:
+        print("Bot stopped.")
+    except InvalidToken:
+        raise SystemExit(
+            "Telegram rejected TELEGRAM_BOT_TOKEN. Check the worker configuration."
+        ) from None
+    except Exception as error:  # noqa: BLE001 - third-party exceptions may contain the token
+        raise SystemExit(f"Telegram polling stopped ({type(error).__name__}).") from None
+    finally:
+        logging.setLogRecordFactory(original_factory)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,670 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Bookmark as BookmarkIcon,
+  Library,
+  Clock,
+  Star,
+  Inbox,
+  Search,
+  Plus,
+  Grid2X2,
+  List,
+  Menu,
+  Settings,
+  Sun,
+  Moon,
+  Folder,
+  ChevronRight,
+  ChevronLeft,
+  ArrowDownUp,
+  SlidersHorizontal,
+  PanelLeftClose,
+  LogOut,
+  Check,
+  FolderPlus,
+} from "lucide-react";
+import {
+  api,
+  bookmarkQuery,
+  type Profile,
+  type Bookmark,
+  type Category,
+  type SourceGroup,
+  type Stats,
+} from "./api";
+import { Dialog, Logo, useDebounce } from "./common";
+import { Card } from "./Card";
+import { FolderNavigation, Subfolders } from "./CategoryNavigation";
+import {
+  categoryFolders,
+  categoryPath,
+  folderKey,
+  folderOrder,
+} from "./categoryFolders";
+import { Editor } from "./Editor";
+
+const views = [
+  { name: "All bookmarks", icon: Library },
+  { name: "Recently added", icon: Clock },
+  { name: "Favorites", icon: Star },
+  { name: "Uncategorized", icon: Inbox },
+];
+const metrics = [
+  { label: "Total bookmarks", key: "total", icon: BookmarkIcon, color: "blue" },
+  { label: "Categories", key: "categories", icon: Folder, color: "violet" },
+  { label: "Favorites", key: "favorites", icon: Star, color: "orange" },
+  { label: "Uncategorized", key: "uncategorized", icon: Inbox, color: "mint" },
+] as const;
+export function Dashboard({
+  user,
+  logout,
+}: {
+  user: Profile;
+  logout: () => void;
+}) {
+  const [categories, setCategories] = useState<Category[]>([]),
+    [sources, setSources] = useState<SourceGroup[]>([]),
+    [stats, setStats] = useState<Stats | null>(null),
+    [items, setItems] = useState<Bookmark[]>([]),
+    [total, setTotal] = useState(0);
+  const [previewId, setPreviewId] = useState<number | null>(null);
+  const stopPreview = useCallback((id: number) => {
+    setPreviewId((current) => (current === id ? null : current));
+  }, []);
+  const [view, setView] = useState("All bookmarks"),
+    [category, setCategory] = useState(""),
+    [search, setSearch] = useState(""),
+    [sort, setSort] = useState("newest"),
+    [page, setPage] = useState(1),
+    [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true),
+    [error, setError] = useState(""),
+    [toast, setToast] = useState(""),
+    [sidebar, setSidebar] = useState(false);
+  const [layout, setLayout] = useState(
+      localStorage.getItem("layout") ?? "grid",
+    ),
+    [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
+  const [editor, setEditor] = useState<Bookmark | null | undefined>(),
+    [deleting, setDeleting] = useState<Bookmark | null>(null),
+    [settings, setSettings] = useState(false),
+    [addingCategory, setAddingCategory] = useState(false),
+    [categoryName, setCategoryName] = useState(""),
+    [categoryError, setCategoryError] = useState("");
+  const delayed = useDebounce(search),
+    searchRef = useRef<HTMLInputElement>(null);
+  const label = user.first_name || user.username || "Telegram user";
+  const folders = useMemo(
+    () => categoryFolders(sources, categories),
+    [sources, categories],
+  );
+  const currentFolder = folders.index.get(category);
+  const sourceRoot = currentFolder?.path.length === 1;
+  const virtualFolder =
+    !!currentFolder &&
+    !currentFolder.category &&
+    !(sourceRoot && currentFolder.source.has_direct_links);
+  const topic =
+    currentFolder?.category ??
+    categories.find((item) => String(item.id) === category);
+  const heading =
+    currentFolder?.name ?? (topic ? categoryPath(topic.name).at(-1) : view);
+  const sourceFolder =
+    currentFolder && folders.index.get(folderKey(currentFolder.source.key));
+  const query = virtualFolder
+    ? null
+    : bookmarkQuery(
+        delayed,
+        view === "Uncategorized" || category === "0"
+          ? "0"
+          : String(topic?.id ?? ""),
+        view === "Favorites",
+        sort,
+        page,
+        view === "Recently added",
+        currentFolder && { key: currentFolder.source.key, root: sourceRoot },
+      );
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("theme", dark ? "dark" : "light");
+  }, [dark]);
+  useEffect(() => {
+    localStorage.setItem("layout", layout);
+  }, [layout]);
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(""), 3200);
+    return () => clearTimeout(id);
+  }, [toast]);
+  useEffect(() => {
+    let active = true;
+    let pending = false;
+
+    async function load(visibleLoading: boolean) {
+      if (pending) return;
+      pending = true;
+      if (visibleLoading) {
+        setLoading(true);
+        setError("");
+      }
+      await Promise.all([
+        Promise.all([
+          api<Category[]>("/categories"),
+          api<SourceGroup[]>("/sources"),
+          api<Stats>("/stats"),
+        ])
+          .then(([cats, sourceGroups, summary]) => {
+            if (active) {
+              setCategories(cats);
+              setSources(sourceGroups);
+              setStats(summary);
+            }
+          })
+          .catch((e) => {
+            if (active && visibleLoading) setToast(e.message);
+          }),
+        (query === null
+          ? Promise.resolve({ items: [], total: 0 })
+          : api<{ items: Bookmark[]; total: number }>("/bookmarks?" + query)
+        )
+          .then((result) => {
+            if (active) {
+              setItems(result.items);
+              setTotal(result.total);
+              setError("");
+              if (page > 1 && !result.items.length)
+                setPage(Math.max(1, Math.ceil(result.total / 12)));
+            }
+          })
+          .catch((e) => {
+            if (active && visibleLoading) setError(e.message);
+          })
+          .finally(() => {
+            if (active && visibleLoading) setLoading(false);
+          }),
+      ]);
+      pending = false;
+    }
+
+    function syncVisibleDashboard() {
+      if (document.visibilityState === "visible") void load(false);
+    }
+
+    void load(true);
+    const timer = window.setInterval(syncVisibleDashboard, 5000);
+    document.addEventListener("visibilitychange", syncVisibleDashboard);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibleDashboard);
+    };
+  }, [query, refresh, page]);
+  function reload(message: string) {
+    setRefresh((n) => n + 1);
+    setToast(message);
+  }
+  function navigate(name: string, cat = "") {
+    setPreviewId(null);
+    setView(name);
+    setCategory(cat);
+    setPage(1);
+    setSidebar(false);
+    if (name === "Recently added") setSort("newest");
+  }
+  function openFolder(key: string) {
+    navigate("All bookmarks", key);
+  }
+  function newCategory() {
+    setCategoryError("");
+    setCategoryName("");
+    setAddingCategory(true);
+  }
+  async function mutate(action: () => Promise<unknown>, message: string) {
+    try {
+      await action();
+      reload(message);
+    } catch (e) {
+      setToast((e as Error).message);
+    }
+  }
+  return (
+    <div className="shell">
+      {sidebar && (
+        <button
+          className="scrim"
+          aria-label="Close navigation"
+          onClick={() => setSidebar(false)}
+        />
+      )}
+      <aside className={sidebar ? "open" : ""}>
+        <div className="brand">
+          <Logo />
+          <button
+            className="icon mobile"
+            aria-label="Close sidebar"
+            onClick={() => setSidebar(false)}
+          >
+            <PanelLeftClose />
+          </button>
+        </div>
+        <div className="sideScroll">
+          <h2>Library</h2>
+          <nav>
+            {views.map(({ name, icon: Icon }) => (
+              <button
+                key={name}
+                className={view === name && !category ? "active" : ""}
+                onClick={() => navigate(name)}
+              >
+                <Icon size={17} />
+                {name}
+                {name === "All bookmarks" && stats && (
+                  <small>{stats.total}</small>
+                )}
+              </button>
+            ))}
+          </nav>
+          <div className="sideLabel">
+            <h2>Sources</h2>
+            <button
+              className="icon"
+              aria-label="Create category"
+              onClick={newCategory}
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          <FolderNavigation
+            folders={folders.roots}
+            selected={category}
+            open={openFolder}
+          />
+        </div>
+        <button
+          className="settings"
+          onClick={() => {
+            setSettings(true);
+            setSidebar(false);
+          }}
+        >
+          <Settings size={18} />
+          Settings
+        </button>
+      </aside>
+      <main className="workspace">
+        <header className="toolbar">
+          <button
+            className="mobile icon"
+            aria-label="Open navigation"
+            onClick={() => setSidebar(true)}
+          >
+            <Menu />
+          </button>
+          <label className="search">
+            <Search size={18} />
+            <input
+              ref={searchRef}
+              type="search"
+              aria-label="Search bookmarks"
+              placeholder="Search bookmarks…"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+            <kbd>Ctrl K</kbd>
+          </label>
+          <div className="tools">
+            <button
+              className="primary"
+              aria-label="Add bookmark"
+              onClick={() => setEditor(null)}
+            >
+              <Plus size={17} />
+              <span>Add bookmark</span>
+            </button>
+            <button
+              className="icon theme"
+              aria-label={dark ? "Use light mode" : "Use dark mode"}
+              onClick={() => setDark(!dark)}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </button>
+            <button
+              className="avatar"
+              onClick={() => setSettings(true)}
+              aria-label={"Profile for " + label}
+            >
+              {label[0].toUpperCase()}
+            </button>
+          </div>
+        </header>
+        <div className="content">
+          <div className="crumb" role="navigation" aria-label="Folder path">
+            <Library size={14} aria-hidden="true" />
+            {currentFolder ? (
+              <>
+                <button type="button" onClick={() => navigate("All bookmarks")}>
+                  Library
+                </button>
+                {currentFolder.path.map((part, index) => {
+                  const key = folderKey(
+                    currentFolder.source.key,
+                    currentFolder.path.slice(1, index + 1),
+                  );
+                  return (
+                    <Fragment key={key}>
+                      <ChevronRight size={13} aria-hidden="true" />
+                      {key === currentFolder.key ? (
+                        <span aria-current="page">{part}</span>
+                      ) : (
+                        <button type="button" onClick={() => openFolder(key)}>
+                          {part}
+                        </button>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </>
+            ) : (
+              <>
+                Library <ChevronRight size={13} aria-hidden="true" />
+                <span aria-current="page">{heading}</span>
+              </>
+            )}
+          </div>
+          <h1>{heading}</h1>
+          <div className="metrics">
+            {metrics.map(({ label, key, icon: Icon, color }) => (
+              <div className={"metric " + color} key={key}>
+                <span className="metricIcon">
+                  <Icon size={18} />
+                </span>
+                <div>
+                  <span>{label}</span>
+                  <strong>{stats?.[key] ?? "—"}</strong>
+                </div>
+              </div>
+            ))}
+          </div>
+          {currentFolder && (
+            <Subfolders folders={currentFolder.children} open={openFolder} />
+          )}
+          {!virtualFolder && (
+            <>
+              <div className="sectionhead">
+                <h2>
+                  {delayed ? "Search results" : "Saved links"}{" "}
+                  <small>{loading ? "…" : total}</small>
+                </h2>
+                <div className="filters">
+                  <label>
+                    <SlidersHorizontal />
+                    <select
+                      aria-label="Filter by category"
+                      value={view === "Uncategorized" ? "0" : category}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        navigate(
+                          view === "Uncategorized" ? "All bookmarks" : view,
+                          id,
+                        );
+                      }}
+                    >
+                      <option value="">All categories</option>
+                      <option value="0">Uncategorized</option>
+                      {sourceFolder
+                        ? folderOrder([sourceFolder]).map((folder) => (
+                            <option key={folder.key} value={folder.key}>
+                              {"\u00a0\u00a0".repeat(folder.path.length - 1)}
+                              {folder.name}
+                            </option>
+                          ))
+                        : categories.map((topic) => (
+                            <option key={topic.id} value={topic.id}>
+                              {topic.name}
+                            </option>
+                          ))}
+                    </select>
+                  </label>
+                  <label>
+                    <ArrowDownUp />
+                    <select
+                      aria-label="Sort bookmarks"
+                      value={sort}
+                      onChange={(e) => {
+                        setSort(e.target.value);
+                        setPage(1);
+                      }}
+                    >
+                      <option value="newest">Newest first</option>
+                      <option value="oldest">Oldest first</option>
+                      <option value="title">Title A–Z</option>
+                    </select>
+                  </label>
+                  <div className="segmented">
+                    {[
+                      { key: "grid", icon: Grid2X2 },
+                      { key: "list", icon: List },
+                    ].map(({ key, icon: Icon }) => (
+                      <button
+                        key={key}
+                        aria-label={key + " view"}
+                        aria-pressed={layout === key}
+                        className={layout === key ? "selected" : ""}
+                        onClick={() => setLayout(key)}
+                      >
+                        <Icon size={17} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {error ? (
+                <section className="empty" role="alert">
+                  <p>{error}</p>
+                  <button onClick={() => setRefresh((n) => n + 1)}>
+                    Try again
+                  </button>
+                </section>
+              ) : loading ? (
+                <div className="cards" aria-label="Loading bookmarks">
+                  {[1, 2, 3].map((i) => (
+                    <div className="skeleton" key={i} />
+                  ))}
+                </div>
+              ) : items.length ? (
+                <div className={"cards " + layout}>
+                  {items.map((item) => (
+                    <Card
+                      key={item.id}
+                      item={item}
+                      category={categories.find(
+                        (c) => c.id === item.category_id,
+                      )}
+                      onOpenFolder={openFolder}
+                      previewActive={previewId === item.id}
+                      startPreview={setPreviewId}
+                      stopPreview={stopPreview}
+                      onEdit={() => setEditor(item)}
+                      onDelete={() => setDeleting(item)}
+                      notify={setToast}
+                      onFavorite={() =>
+                        mutate(
+                          () =>
+                            api("/bookmarks/" + item.id, "PATCH", {
+                              is_favorite: !item.is_favorite,
+                            }),
+                          item.is_favorite
+                            ? "Removed from favorites"
+                            : "Added to favorites",
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+              ) : (
+                <section className="empty">
+                  <BookmarkIcon />
+                  <h2>
+                    {stats?.total
+                      ? "No matching bookmarks"
+                      : "Your bookmarks will appear here"}
+                  </h2>
+                  <p>
+                    {stats?.total
+                      ? "Try another search or category."
+                      : "Send a link to the Telegram bot or add a bookmark here."}
+                  </p>
+                </section>
+              )}
+              {total > 12 && (
+                <div className="pagination">
+                  <button
+                    aria-label="Previous page"
+                    disabled={page === 1}
+                    onClick={() => setPage(page - 1)}
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  Page {page} of {Math.ceil(total / 12)}
+                  <button
+                    aria-label="Next page"
+                    disabled={page * 12 >= total}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+      {editor !== undefined && (
+        <Editor
+          item={editor}
+          categories={categories}
+          close={() => setEditor(undefined)}
+          saved={() => {
+            setEditor(undefined);
+            reload(editor ? "Changes saved" : "Bookmark saved");
+          }}
+        />
+      )}
+      {deleting && (
+        <Dialog title="Delete bookmark?" close={() => setDeleting(null)}>
+          <p>Remove “{deleting.title}” from your library?</p>
+          <div className="actions">
+            <button onClick={() => setDeleting(null)}>Cancel</button>
+            <button
+              className="destructive"
+              onClick={() =>
+                mutate(async () => {
+                  await api("/bookmarks/" + deleting.id, "DELETE");
+                  setDeleting(null);
+                }, "Bookmark deleted")
+              }
+            >
+              Delete bookmark
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {addingCategory && (
+        <Dialog title="Create category" close={() => setAddingCategory(false)}>
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api("/categories", "POST", { name: categoryName.trim() });
+                setAddingCategory(false);
+                reload("Category created");
+              } catch (e) {
+                setCategoryError((e as Error).message);
+              }
+            }}
+          >
+            <label>
+              Category name
+              <input
+                required
+                autoFocus
+                maxLength={80}
+                placeholder="Parent / Subfolder"
+                value={categoryName}
+                onChange={(e) => setCategoryName(e.target.value)}
+              />
+            </label>
+            {categoryError && (
+              <p role="alert" className="error">
+                {categoryError}
+              </p>
+            )}
+            <div className="actions">
+              <button className="primary">
+                <FolderPlus size={16} />
+                Create category
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {settings && (
+        <Dialog title="Settings" close={() => setSettings(false)}>
+          <div className="profile">
+            <span className="avatar">{label[0].toUpperCase()}</span>
+            <div>
+              <strong>{label}</strong>
+              <p>{user.username ? "@" + user.username : "Telegram account"}</p>
+            </div>
+          </div>
+          <div className="actions">
+            <button onClick={() => setDark(!dark)}>
+              {dark ? <Sun size={16} /> : <Moon size={16} />}Use{" "}
+              {dark ? "light" : "dark"} mode
+            </button>
+            <button
+              onClick={async () => {
+                try {
+                  await api("/auth/logout", "POST");
+                  logout();
+                } catch (e) {
+                  setToast((e as Error).message);
+                }
+              }}
+            >
+              <LogOut size={16} />
+              Sign out
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {toast && (
+        <div role="status" className="toast">
+          <Check size={16} />
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

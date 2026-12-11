@@ -1,0 +1,36 @@
+x-runtime: &runtime
+  build: .
+  image: smart-bookmark:local
+  environment: &settings
+    DATABASE_URL: ${DATABASE_URL:?Set a PostgreSQL connection URL in .env}
+    DASHBOARD_URL: ${COMPOSE_DASHBOARD_URL:-http://localhost:8000}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
+
+services:
+  migrate:
+    <<: *runtime
+    command: ["alembic", "-c", "backend/alembic.ini", "upgrade", "head"]
+  web:
+    <<: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+  bot:
+    <<: *runtime
+    profiles: ["telegram"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *settings
+      TELEGRAM_MINI_APP_URL: ${TELEGRAM_MINI_APP_URL:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    command: ["python", "-m", "app.bot"]
+

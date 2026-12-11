@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
+  "services": {
+    "web": {
+      "root": ".",
+      "runtime": "container",
+      "entrypoint": "Dockerfile"
+    }
+  },
+  "rewrites": [
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ],
+  "daemons": {
+    "telegram": {
+      "root": ".",
+      "entrypoint": "Dockerfile",
+      "command": ["python", "-m", "app.bot"],
+      "instances": { "sin1": 1 }
+    }
+  }
+}
