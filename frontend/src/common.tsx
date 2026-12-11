@@ -53,9 +53,10 @@ export function Login({ error, signIn, mode, signingIn }: {
   signingIn: boolean;
 }) {
   const [formError, setFormError] = useState("");
+  const [showSignUp, setShowSignUp] = useState(false);
   const botUsername = import.meta.env.VITE_TELEGRAM_BOT_USERNAME?.trim();
   const botLink = botUsername && /^[a-z0-9_]{5,32}$/i.test(botUsername)
-    ? `https://t.me/${botUsername}?start=login`
+    ? `https://t.me/${botUsername}?start=create_account`
     : undefined;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,7 +109,21 @@ export function Login({ error, signIn, mode, signingIn }: {
               </button>
             </form>
             {mode === "login" && (
-              <p>{botLink ? <a className="loginSetupLink" href={botLink}>Set up an account in Telegram</a> : <>For a new account, send <code>/login</code> to your Telegram bot.</>}</p>
+              <div className="loginSignUp">
+                <button
+                  type="button"
+                  className="signUpButton"
+                  aria-expanded={showSignUp}
+                  aria-controls="signup-instructions"
+                  onClick={() => setShowSignUp(!showSignUp)}
+                >
+                  Sign up
+                </button>
+                <div id="signup-instructions" hidden={!showSignUp}>
+                  <p>Send <code>/create_account</code> to the Smart Bookmark bot in Telegram, then tap <strong>Create account</strong> in its reply.</p>
+                  {botLink && <p><a className="loginSetupLink" href={botLink}>Open Telegram bot</a></p>}
+                </div>
+              </div>
             )}
           </>
         )}

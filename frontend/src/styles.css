@@ -971,6 +971,20 @@ dialog::backdrop,
 .loginForm small {
   color: var(--muted);
 }
+.loginSignUp {
+  margin-top: 12px;
+}
+.signUpButton {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--active);
+  font-weight: 600;
+}
+.signUpButton:hover {
+  background: var(--highlight);
+}
 .loginSetupLink {
   color: var(--active);
   text-decoration: underline;

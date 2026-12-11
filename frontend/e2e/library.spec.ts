@@ -44,18 +44,23 @@ subprocess.run([_ffmpeg(), '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=2
   await expect(page.getByRole("button", { name: "Profile for Demo" })).toBeVisible();
   await page.goto("http://localhost:8176/login");
   await expect(page.getByRole("heading", { name: "Sign in to Smart Bookmark" })).toBeVisible();
-  const token = execFileSync(
+  await page.getByRole("button", { name: "Sign up" }).click();
+  await expect(page.getByText("/create_account", { exact: true })).toBeVisible();
+  const setupLink = execFileSync(
     python,
     ["-c", `
-from app.auth import issue_token
+import os
+from app.bot import dispatch
 from app.db import SessionLocal
 from app.service import get_or_create_user
+os.environ["DASHBOARD_URL"] = "http://localhost:8176"
 with SessionLocal() as db:
-    print(issue_token(db, get_or_create_user(db, ${telegramId}).id))
+    user = get_or_create_user(db, ${telegramId})
+    print(dispatch(db, user.id, "create_account", "", "", []).rows[0][0].url)
 `],
     { encoding: "utf8" },
   ).trim();
-  await page.goto("/login#token=" + token + "&setup=1&return_to_localhost=1");
+  await page.goto(setupLink);
   await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
   const beforeConfirmation = await page.request.get("http://localhost:8176/api/v1/auth/me");
   expect((await beforeConfirmation.json()).first_name).toBe("Demo");

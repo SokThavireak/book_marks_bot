@@ -130,7 +130,7 @@ def password_setup(payload: schemas.PasswordSetup, request: Request, response: R
     except auth.CredentialConflict:
         raise HTTPException(409, "That username is unavailable. Choose another username.") from None
     if claimed is None:
-        raise HTTPException(401, "This setup link is unavailable. Request a fresh link with /login.")
+        raise HTTPException(401, "This setup link is unavailable. Send /create_account to your Telegram bot for a fresh link.")
     user_id, raw = claimed
     return sign_in(response, db, user_id, raw)
 

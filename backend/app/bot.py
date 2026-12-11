@@ -45,6 +45,7 @@ from app.models import BotLoginPrompt, LoginCredential, User
 from app.page_metadata import PageMetadata, fetch_metadata
 
 SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
+BOOKMARK_FOLDER_PROMPT = "Reply with the name of the new folder for this bookmark."
 
 
 class RateLimiter:
@@ -80,6 +81,22 @@ class Response:
 
 def button(label, action):
     return Button(label, callback_data=action)
+
+
+def folder_actions(item_id):
+    return [button("Choose folder", f"pick:{item_id}:0"), button("Create folder", f"picknew:{item_id}")]
+
+
+def filed_bookmark(item, name):
+    return Response(
+        f"✅ Saved under {name}.\n\n{item['title'][:120]}",
+        [folder_actions(item["id"]), [button(DASHBOARD_BUTTON, "web")]],
+    )
+
+
+def bookmark_folder_prompt(item_id, error=""):
+    prompt = f"{BOOKMARK_FOLDER_PROMPT}\nBookmark #{item_id}"
+    return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
 
 
 def menu():
@@ -222,32 +239,28 @@ def capture_regular(db, uid, text, candidates, invalid):
         item, created, suggestions = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
+        actions = [folder_actions(item["id"]), [button(DASHBOARD_BUTTON, "web")]]
         if category_name:
             status = (
                 f"✅ Saved under {category_name}."
                 if created
                 else f"This link is already in your bookmarks under {category_name}."
             )
-            rows = [[button("Change category", f"pick:{item['id']}:0"), button(DASHBOARD_BUTTON, "web")]]
-            return Response(f"{status}\n\n{item_text}", rows)
+            return Response(f"{status}\n\n{item_text}", actions)
         rows = [[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions]
-        picker_label = "Choose another category" if suggestions else "Choose a category"
-        rows += [
-            [button(picker_label, f"pick:{item['id']}:0")],
-            [button(DASHBOARD_BUTTON, "web")],
-        ]
+        rows.extend(actions)
         status = "✅ Link saved!" if created else "This link is already in your bookmarks."
         prompt = (
-            "Choose a category, or keep the current one."
+            "Choose a folder, or keep the current one."
             if not created
-            else "Choose a category or leave it unsorted."
+            else "Choose a folder or leave it unsorted."
         )
         return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
     count = sum(created for _, created, _ in saved)
     rows, labels = [], []
     for i, (item, _, _) in enumerate(saved, 1):
         category_name = category_names.get(item["category_id"])
-        label = "Change category" if category_name else "Choose a category"
+        label = "Choose folder"
         action = "pick" if category_name else "batch"
         rows.append([button(f"{i}. {item['domain'][:35]} · {label}", f"{action}:{item['id']}:0")])
         labels.append(f"{i}. {item['title'][:64]} · {category_name or label}")
@@ -259,8 +272,10 @@ def capture_regular(db, uid, text, candidates, invalid):
 
 
 def dispatch(db, uid, action, argument, text, hidden_urls):
-    if action == "start" and argument == "login":
-        action = "login"
+    account_commands = {"login", "create_account"}
+    if action == "start" and argument in account_commands:
+        action = argument
+    account_action = action in account_commands
     user = db.get(User, uid)
     if action == "logout":
         sign_out_account(db, uid)
@@ -271,7 +286,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         )
     has_password = db.get(LoginCredential, uid) is not None
     needs_login = user.bot_signed_out or not has_password
-    if needs_login and action != "login":
+    if needs_login and not account_action:
         prompt = "Welcome to Smart Bookmark!\n\n" if action == "start" else ""
         return Response(
             prompt + "You’re signed out. Sign in to view or save bookmarks.",
@@ -293,15 +308,15 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             "If playback is blocked, send the video with its link in the caption.\n\n"
             "/bookmarks — all bookmarks\n/categories — browse folders\n/newfolder — create a folder\n"
             "/search keyword — find links\n/topics — review saved videos\n/stats — bookmark counts\n"
-            "/login — sign in\n/logout — sign out of the bot",
+            "/create_account — sign up\n/login — sign in\n/logout — sign out of the bot",
             menu(),
         )
-    if action in {"login", "web"}:
+    if account_action or action == "web":
         try:
             url = urlsplit(dashboard_address())
         except ValueError:
             return Response("Set DASHBOARD_URL to a valid HTTP or HTTPS dashboard address.")
-        if action == "login" and not url.path.rstrip("/").endswith("/login"):
+        if account_action and not url.path.rstrip("/").endswith("/login"):
             url = url._replace(path=url.path.rstrip("/") + "/login")
         params = {} if has_password else {"token": issue_token(db, uid), "setup": "1"}
         if url.hostname == "localhost":
@@ -312,6 +327,8 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         link = url._replace(fragment=urlencode(params)).geturl()
         if not has_password:
             message = "Create your username and password on the dashboard. This setup link expires in five minutes."
+        elif action == "create_account":
+            message = "You already have an account. Use your username and password to sign in to the dashboard."
         elif needs_login:
             message = "Use your username and password on the dashboard to sign in to the bot too."
         elif action == "login":
@@ -320,14 +337,15 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             message = "Open your dashboard."
         if url.hostname in {"127.0.0.1", "::1"}:
             message += " Open it in Telegram on this computer."
-        rows = [[Button(DASHBOARD_BUTTON, url=link)]]
+        label = "Create account" if action == "create_account" and not has_password else DASHBOARD_BUTTON
+        rows = [[Button(label, url=link)]]
         if action == "login" and not needs_login:
             rows.extend(menu()[1:])
         return Response(
             message,
             rows,
             private_link=True,
-            menu_status=(uid, not needs_login) if action == "login" else None,
+            menu_status=(uid, not needs_login) if account_action else None,
         )
     if match := re.fullmatch(r"vr:new:([A-Za-z0-9_-]{22}):0", action):
         return Response(bot_video.create_prompt(db, uid, match[1]), force_reply=True)
@@ -375,6 +393,21 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             return Response(bot_library.FOLDER_PROMPT, force_reply=True)
         text, rows = bot_library.create_folder(db, uid, argument)
         return Response(text, rows)
+    if match := re.fullmatch(r"(picknew|bookmark-folder-reply):([1-9][0-9]{0,17})", action):
+        command, item_id = match.groups()
+        service.get_bookmark(db, uid, int(item_id))
+        if command == "picknew":
+            return bookmark_folder_prompt(item_id)
+        name = bot_library.folder_name(argument)
+        if name is None:
+            return bookmark_folder_prompt(item_id, bot_library.FOLDER_NAME_ERROR)
+        try:
+            item = service.update_bookmark(db, uid, int(item_id), new_category_name=name)
+        except service.ServiceError as error:
+            if error.status_code != 409:
+                raise
+            return bookmark_folder_prompt(item_id, "That folder name is already in use. Try another name.")
+        return filed_bookmark(item, name)
     if action == "search":
         if not argument:
             return Response("What would you like to find? Try /search design.")
@@ -396,35 +429,28 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             category = next((c for c in categories if c["id"] == cid), None)
             if cid and category is None:
                 return Response("This category is unavailable.")
-            service.update_bookmark(db, uid, int(item_id), category_id=cid)
+            item = service.update_bookmark(db, uid, int(item_id), category_id=cid)
             name = category["name"] if category else "Uncategorized"
-            return Response(
-                f"✅ Saved under {name}.\n\n{item['title'][:120]}",
-                [
-                    [
-                        button("Change category", f"pick:{item_id}:0"),
-                        button(DASHBOARD_BUTTON, "web"),
-                    ]
-                ],
-            )
+            return filed_bookmark(item, name)
         if command == "batch":
             page = PageMetadata(item["title"], item["description"] or "")
             _, suggestions = service.categorize_capture(categories, item["url"], "", page)
             if suggestions:
                 rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in suggestions]
-                rows.append([button("Choose another category", f"pick:{item_id}:0")])
-                return Response(f"Choose a category for {item['title'][:120]}", rows)
+                rows.append(folder_actions(item_id))
+                return Response(f"Choose a folder for {item['title'][:120]}", rows)
         offset = int(value)
         rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in categories[offset : offset + 8]]
         navigation = []
         if offset:
             navigation.append(button("Previous", f"pick:{item_id}:{max(0, offset - 8)}"))
         if offset + 8 < len(categories):
-            navigation.append(button("More categories", f"pick:{item_id}:{offset + 8}"))
+            navigation.append(button("More folders", f"pick:{item_id}:{offset + 8}"))
         if navigation:
             rows.append(navigation)
+        rows.append([button("Create folder", f"picknew:{item_id}")])
         rows.append([button("Uncategorized", f"set:{item_id}:0")])
-        return Response(f"Choose a category for {item['title'][:120]}", rows)
+        return Response(f"Choose a folder for {item['title'][:120]}", rows)
     if action == "capture":
         return capture(db, uid, text, hidden_urls)
     return Response("Use /help to see available commands.")
@@ -471,6 +497,9 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif prompt.startswith(bot_library.SUBFOLDER_PROMPT):
                 parent = prompt.removeprefix(bot_library.SUBFOLDER_PROMPT)
                 action, argument = "newfolder", f"{parent} / {text.strip()}"
+            elif prompt.startswith(BOOKMARK_FOLDER_PROMPT + "\nBookmark #"):
+                item_id = prompt.split("\n", 2)[1].removeprefix("Bookmark #")
+                action, argument = f"bookmark-folder-reply:{item_id}", text.strip()
             elif prompt.startswith(bot_video.CREATE_PROMPT + "\n"):
                 token = prompt.split("\n", 2)[1]
                 action, argument = f"vr-folder-reply:{token}", text.strip()
@@ -638,6 +667,7 @@ async def configure_chat_menu(bot):
             BotCommand("topics", "Review saved video topics"),
             BotCommand("search", "Search bookmarks"),
             BotCommand("stats", "Show bookmark counts"),
+            BotCommand("create_account", "Create a Smart Bookmark account"),
             BotCommand("login", "Sign in to dashboard"),
             BotCommand("logout", "Sign out of the bot"),
             BotCommand("web", "Open dashboard"),

@@ -182,10 +182,15 @@ def _set_category_name(db, uid, row, name):
     row.name, row.name_key = name, name.casefold()
 
 
-def create_category(db, uid, name, icon="folder", color="#2563EB"):
+def _add_category(db, uid, name, icon, color):
     row = Category(user_id=uid, icon=icon, color=color)
     _set_category_name(db, uid, row, name)
     db.add(row)
+    return row
+
+
+def create_category(db, uid, name, icon="folder", color="#2563EB"):
+    row = _add_category(db, uid, name, icon, color)
     _commit(db, "Category name already exists.")
     return _category_dict(row)
 
@@ -422,7 +427,7 @@ def get_bookmark(db, uid, row_id):
     return _bookmark_dict(_require(db, Bookmark, uid, row_id))
 
 
-def update_bookmark(db, uid, row_id, **fields):
+def update_bookmark(db, uid, row_id, *, new_category_name=None, **fields):
     try:
         target = _url(fields["url"]) if "url" in fields else None
         clip = clip_identity(target[0]) if target else None
@@ -438,6 +443,13 @@ def update_bookmark(db, uid, row_id, **fields):
             raise ServiceError(404, "Bookmark not found.")
         if len(fields.get("description") or "") > max(4096, len(row.description or "")):
             raise ServiceError(422, "Notes exceed the available length.")
+        if new_category_name is not None:
+            category = _add_category(db, uid, new_category_name, "folder", "#2563EB")
+            try:
+                db.flush()
+            except IntegrityError:
+                raise ServiceError(409, "Category name already exists.") from None
+            fields["category_id"] = category.id
         if "category_id" in fields or "url" in fields:
             owned = select(Bookmark.id).where(Bookmark.user_id == uid, Bookmark.id == row_id)
             if "category_id" not in fields:

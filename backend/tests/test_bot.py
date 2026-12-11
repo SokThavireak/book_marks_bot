@@ -218,7 +218,7 @@ def test_save_suggestions_duplicate_and_ownership(worker):
     result = deliver("https://github.com")
     assert "Saved under Programming" in result.await_args.args[0]
     choice = result.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-    assert choice.text == "Change category"
+    assert choice.text == "Choose folder"
     assert "already in your bookmarks" in deliver("https://github.com/").await_args.args[0]
     assert "unavailable" in deliver(user=202, callback=choice.callback_data).await_args.args[0]
     with worker() as db:
@@ -226,7 +226,7 @@ def test_save_suggestions_duplicate_and_ownership(worker):
         items, count = service.list_bookmarks(db, uid)
         assert count == 1 and items[0]["category_id"] is not None
     picker = deliver(callback=choice.callback_data)
-    assert "Choose a category" in picker.await_args.args[0]
+    assert "Choose a folder" in picker.await_args.args[0]
     unset = picker.await_args.kwargs["reply_markup"].inline_keyboard[-1][0]
     assert "Saved under Uncategorized" in deliver(callback=unset.callback_data).await_args.args[0]
     assert "already in your bookmarks" in deliver("https://github.com").await_args.args[0]
@@ -237,12 +237,47 @@ def test_save_suggestions_duplicate_and_ownership(worker):
     assert "1 bookmarks" in deliver("/stats").await_args.args[0]
 
 
+def test_regular_link_picker_creates_folder_and_files_the_link(worker):
+    def select(reply, label):
+        return next(
+            button.callback_data
+            for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+            if button.text == label
+        )
+
+    capture = deliver("https://github.com/example/work")
+    picker = deliver(callback=select(capture, "Choose folder"))
+    picker = deliver(callback=select(picker, "More folders"))
+    create_folder = select(picker, "Create folder")
+    assert "unavailable" in deliver(callback=create_folder, user=202).await_args.args[0]
+    prompt = deliver(callback=create_folder).await_args
+    assert isinstance(prompt.kwargs["reply_markup"], ForceReply)
+    reply = SimpleNamespace(text=prompt.args[0], from_user=SimpleNamespace(id=405))
+    assert "unavailable" in deliver("Private work", user=202, reply_to=reply).await_args.args[0]
+    retry = deliver("Work//Projects", reply_to=reply).await_args
+    assert bot.bot_library.FOLDER_NAME_ERROR in retry.args[0]
+    assert isinstance(retry.kwargs["reply_markup"], ForceReply)
+    reply.text = retry.args[0]
+    retry = deliver("Programming", reply_to=reply).await_args
+    assert "already in use" in retry.args[0]
+    assert isinstance(retry.kwargs["reply_markup"], ForceReply)
+    reply.text = retry.args[0]
+    assert "Saved under Work / Projects" in deliver("Work/Projects", reply_to=reply).await_args.args[0]
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        [item], count = service.list_bookmarks(db, uid)
+        assert count == 1 and item["url"] == "https://github.com/example/work"
+        folder = next(folder for folder in service.list_categories(db, uid) if folder["name"] == "Work / Projects")
+        assert item["category_id"] == folder["id"]
+
+
 def test_batch_entity_and_limits(worker):
     message = " ".join(f"https://example.org/{i}" for i in range(23))
     saved = deliver(message, caption=True)
     assert "20 saved" in saved.await_args.args[0]
     entry = saved.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-    assert "Choose a category" in deliver(callback=entry.callback_data).await_args.args[0]
+    assert "Choose a folder" in deliver(callback=entry.callback_data).await_args.args[0]
     entity = SimpleNamespace(type=MessageEntity.TEXT_LINK, url="https://figma.com/design")
     assert (
         "Saved under Design"
@@ -285,7 +320,7 @@ def test_ambiguous_page_preserves_category_choice(worker, monkeypatch):
         lambda url: bot.PageMetadata("Programming and design", "Programming and design"),
     )
     result = deliver("https://example.org/opaque")
-    assert "Choose a category or leave it unsorted." in result.await_args.args[0]
+    assert "Choose a folder or leave it unsorted." in result.await_args.args[0]
     labels = [row[0].text for row in result.await_args.kwargs["reply_markup"].inline_keyboard]
     assert {"Programming", "Design"}.issubset(labels)
 
@@ -633,6 +668,23 @@ def test_new_bot_user_stays_signed_out_until_dashboard_login(worker):
     }
     saved = deliver("https://youtu.be/example", user=303).await_args.args[0]
     assert "Saved under Entertainment" in saved
+
+
+@pytest.mark.parametrize("command", ["/create_account", "/start create_account"])
+def test_create_account_returns_a_private_setup_link(worker, monkeypatch, command):
+    monkeypatch.setenv("DASHBOARD_URL", "https://dashboard.example/")
+    response = deliver(command, user=303).await_args
+    assert response.kwargs["protect_content"]
+    link = response.kwargs["reply_markup"].inline_keyboard[0][0].url
+    assert link.startswith("https://dashboard.example/login#")
+    params = parse_qs(urlsplit(link).fragment)
+    assert params["setup"] == ["1"]
+    with worker() as db:
+        assert auth.set_up_password(db, params["token"][0], "reader303", PASSWORD)
+
+    response = deliver(command, user=303).await_args
+    assert "already have an account" in response.args[0]
+    assert response.kwargs["reply_markup"].inline_keyboard[0][0].url == "https://dashboard.example/login"
 
 
 def test_dashboard_sign_in_updates_the_telegram_login_prompt(worker):
