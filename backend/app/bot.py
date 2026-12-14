@@ -46,6 +46,7 @@ from app.bot_links import (
     dashboard_target,
     telegram_dashboard_url,
 )
+from app.categorization import suggest_tags
 from app.db import SessionLocal
 from app.models import BotLoginPrompt, LoginCredential, User
 from app.page_metadata import PageMetadata, fetch_metadata
@@ -116,8 +117,8 @@ def bookmark_tag_prompt(item_id, error=""):
     return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
 
 
-def tag_picker_response(db, uid, item_id, offset=0):
-    item = service.get_bookmark(db, uid, item_id)
+def tag_picker_response(db, uid, item_id, offset=0, *, item=None):
+    item = item if item is not None else service.get_bookmark(db, uid, item_id)
     tags = service.list_tags(db, uid)
     attached = {t["id"] for t in item["tags"]}
     rows = [
@@ -238,14 +239,24 @@ def capture_regular(db, uid, text, candidates, invalid):
             if normalized in pages:
                 title = bookmark_title(normalized, pages[normalized], context)
                 service.refresh_placeholder_title(db, uid, item["id"], normalized, item["title"], title)
+            if not item["tags"]:
+                auto_tags = suggest_tags(
+                    " ".join(filter(None, (item["title"], item.get("description"), context)))
+                )
+                if auto_tags:
+                    item = service.update_bookmark(db, uid, item["id"], tags=auto_tags)
             saved.append((item, False, []))
             continue
         page = pages[normalized]
         category_id, suggestions = service.categorize_capture(categories, normalized, context, page)
+        title = bookmark_title(normalized, page, context)
+        auto_tags = suggest_tags(" ".join(filter(None, (title, page.description, page.headings, context))))
         fields = {
-            "title": bookmark_title(normalized, page, context),
+            "title": title,
             "description": page.description or None,
         }
+        if auto_tags:
+            fields["tags"] = auto_tags
         try:
             item, created = service.create_bookmark(
                 db, uid, url, category_id=category_id, automatic_category=True, **fields
@@ -271,6 +282,8 @@ def capture_regular(db, uid, text, candidates, invalid):
         item, created, suggestions = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
+        if item.get("tags"):
+            item_text += "\nTags: " + ", ".join(f"#{t['name']}" for t in item["tags"])
         actions = [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
         if category_name:
             status = (
@@ -467,8 +480,8 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             updated = [t["name"] for t in item["tags"] if t["id"] != tid]
         else:
             updated = current_names + [target["name"]]
-        service.update_bookmark(db, uid, item_id, tags=updated)
-        return tag_picker_response(db, uid, item_id)
+        updated_item = service.update_bookmark(db, uid, item_id, tags=updated)
+        return tag_picker_response(db, uid, item_id, item=updated_item)
     if match := re.fullmatch(r"(tagnew|bookmark-tag-reply):([1-9][0-9]{0,17})", action):
         command, item_id = match.groups()
         item = service.get_bookmark(db, uid, int(item_id))
@@ -629,10 +642,10 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:", "lang:", "tagpick:", "tagtoggle:", "tagview:")):
         try:
             await query.edit_message_text(result.text, **options)
+            return
         except BadRequest as error:
-            if "message is not modified" not in str(error).lower():
-                raise
-        return
+            if "message is not modified" in str(error).lower():
+                return
     reply = await message.reply_text(result.text, protect_content=result.private_link, **options)
     if result.video_jobs:
         await bot_video.schedule(result.video_jobs, message, context, SessionLocal)
