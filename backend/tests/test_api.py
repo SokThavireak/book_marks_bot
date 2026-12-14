@@ -478,3 +478,54 @@ def test_telegram_webapp_auto_login(store, monkeypatch):
             auth.sign_out_account(db, uid)
         client.cookies.clear()
         assert client.post("/api/v1/auth/telegram", json={"init_data": signed}).status_code == 401
+
+
+def test_step3_folder_tags_and_platform_retrieval(store):
+    with store() as db:
+        user = service.get_or_create_user(db, 909)
+        token = auth.issue_token(db, user.id)
+        assert auth.set_up_password(db, token, "reader909", PASSWORD)
+
+    with TestClient(app) as client:
+        login = client.post("/api/v1/auth/login", json={"username": "reader909", "password": PASSWORD})
+        assert login.status_code == 200
+        headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+        folder = client.post(
+            "/api/v1/categories",
+            json={"name": "Information Technology / Coding"},
+            headers=headers,
+        )
+        assert folder.status_code == 201
+        folder_id = folder.json()["id"]
+
+        created = client.post(
+            "/api/v1/bookmarks",
+            json={
+                "url": "https://www.youtube.com/watch?v=kqtD5dpn9C8",
+                "title": "Python for Beginners - Learn Coding with Python in 1 Hour",
+                "category_id": folder_id,
+                "tags": ["Python", "Beginner"],
+            },
+            headers=headers,
+        )
+        assert created.status_code == 201
+        item = created.json()
+        tag_ids = {tag["name"]: tag["id"] for tag in item["tags"]}
+        assert set(tag_ids) == {"Python", "Beginner"}
+
+        # Find by topic folder
+        by_topic = client.get(f"/api/v1/bookmarks?category_id={folder_id}").json()["items"]
+        assert [b["id"] for b in by_topic] == [item["id"]]
+
+        # Find by each tag
+        for tag_name in ("Python", "Beginner"):
+            by_tag = client.get(f"/api/v1/bookmarks?tag_id={tag_ids[tag_name]}").json()["items"]
+            assert [b["id"] for b in by_tag] == [item["id"]]
+
+        # Find by platform source
+        sources = client.get("/api/v1/sources").json()
+        youtube_source = next(s for s in sources if s["key"] == "youtube.com")
+        assert folder_id in youtube_source["category_ids"]
+        by_platform = client.get("/api/v1/bookmarks?source=youtube.com").json()["items"]
+        assert [b["id"] for b in by_platform] == [item["id"]]

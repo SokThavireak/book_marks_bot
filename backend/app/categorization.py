@@ -35,61 +35,85 @@ RULES = [
         "brain",
         "#7C3AED",
         "openai.com anthropic.com huggingface.co claude.ai perplexity.ai",
-        "ai llm gpt chatgpt claude gemini copilot mcp rag agent agents aiagent aiagents aiengineer aitools openai anthropic neural machine-learning deep-learning",
+        "ai llm gpt chatgpt claude gemini copilot mcp rag agent agents aiagent aiagents aiengineer aitools openai anthropic neural machine-learning deep-learning បញ្ញាសិប្បនិម្មិត 人工智能 大模型 机器学习 深度学习 智能体",
     ),
-    ("Technology", "cpu", "#2563EB", "theverge.com arstechnica.com", "technology hardware gadgets"),
+    (
+        "Technology",
+        "cpu",
+        "#2563EB",
+        "theverge.com arstechnica.com",
+        "technology hardware gadgets បច្ចេកវិទ្យា 科技 硬件 数码",
+    ),
     (
         "Programming",
         "code",
         "#059669",
         "github.com gitlab.com stackoverflow.com python.org react.dev",
-        "coding programming python javascript typescript react reactjs nextjs jsx software html css tailwind nodejs docker api frontend backend webdev sql debugging source-code code-editor web-development",
+        "coding programming python javascript typescript react reactjs nextjs jsx software html css tailwind nodejs docker api frontend backend webdev sql debugging source-code code-editor web-development សរសេរកូដ កម្មវិធី 编程 代码 开发 前端 后端 程序员 算法 数据库",
     ),
-    ("Business", "briefcase", "#A16207", "hbr.org entrepreneur.com", "business startup strategy"),
+    (
+        "Business",
+        "briefcase",
+        "#A16207",
+        "hbr.org entrepreneur.com",
+        "business startup strategy អាជីវកម្ម ធុរកិច្ច 商业 创业 战略 营销",
+    ),
     (
         "Education",
         "graduation-cap",
         "#0369A1",
         "coursera.org edx.org khanacademy.org",
-        "course education lecture tutorial",
+        "course education lecture tutorial អប់រំ មេរៀន វគ្គសិក្សា 教育 课程 教程 入门 学习 讲座",
     ),
     (
         "Design",
         "palette",
         "#DB2777",
         "figma.com dribbble.com behance.net canva.com framer.com",
-        "design typography figma ux ui wireframe prototype",
+        "design typography figma ux ui wireframe prototype រចនា ឌីហ្សាញ 设计 排版 界面 原型",
     ),
-    ("News", "newspaper", "#B91C1C", "reuters.com apnews.com bbc.com", "news politics headline"),
+    (
+        "News",
+        "newspaper",
+        "#B91C1C",
+        "reuters.com apnews.com bbc.com",
+        "news politics headline ព័ត៌មាន 新闻 时事 头条",
+    ),
     (
         "Finance",
         "wallet",
         "#047857",
         "investopedia.com finance.yahoo.com",
-        "finance investing stocks budget",
+        "finance investing stocks budget ហិរញ្ញវត្ថុ វិនិយោគ ភាគហ៊ុន 金融 理财 投资 股票 基金",
     ),
     (
         "Entertainment",
         "play",
         "#C2410C",
         "youtube.com youtu.be netflix.com",
-        "movie music video entertainment",
+        "movie music video entertainment កម្សាន្ត ភាពយន្ត ចម្រៀង រឿង 娱乐 电影 音乐 小说 动漫",
     ),
     (
         "Social Media",
         "users",
         "#4F46E5",
         "instagram.com x.com twitter.com reddit.com",
-        "social influencer",
+        "social influencer បណ្តាញសង្គម 社交媒体 网红 博主",
     ),
     (
         "Productivity",
         "check-square",
         "#0F766E",
         "notion.so notion.com trello.com todoist.com raindrop.io",
-        "productivity workflow planner bookmark bookmarks obsidian notes",
+        "productivity workflow planner bookmark bookmarks obsidian notes ផលិតភាព 效率 笔记 书签 工作流 计划",
     ),
-    ("Shopping", "shopping-bag", "#9333EA", "amazon.com ebay.com etsy.com", "shopping deal coupon"),
+    (
+        "Shopping",
+        "shopping-bag",
+        "#9333EA",
+        "amazon.com ebay.com etsy.com",
+        "shopping deal coupon ទិញទំនិញ 购物 优惠 折扣 电商",
+    ),
 ]
 
 
@@ -112,6 +136,7 @@ def rank_categories(url, context="", page=EMPTY_PAGE, custom_names=()):
     context = re.sub(r"https?://\S+", "", context, flags=re.IGNORECASE)
     signals = [(url_text, 3), (context, 3), (page.title, 4), (page.description, 2), (page.headings, 2)]
     sources = [(f" {' '.join(words(value))} ", weight) for value, weight in signals if value]
+    raw_sources = [(value.casefold(), weight) for value, weight in signals if value]
     scores = []
     rules = [(name, hosts.split(), keys.split()) for name, _, _, hosts, keys in RULES]
     rules.extend((name, (), [name]) for name in custom_names)
@@ -126,6 +151,12 @@ def rank_categories(url, context="", page=EMPTY_PAGE, custom_names=()):
             homepage = not parts.path.strip("/") and not parts.query
             score = 10 if homepage and matched_host not in AGGREGATORS else 2
         for key in keywords:
+            if any(ord(ch) > 127 for ch in key):
+                # Scripts such as Khmer (combining marks) and Chinese need raw substring matching.
+                needle = key.casefold()
+                evidence = sum(weight for source, weight in raw_sources if needle in source)
+                score += evidence
+                continue
             tokens = words(key)
             if tokens:
                 phrase = f" {' '.join(tokens)} "

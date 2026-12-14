@@ -50,6 +50,7 @@ import {
   folderKey,
 } from "./categoryFolders";
 import { Editor } from "./Editor";
+import { getSavedLang, LANGUAGES, saveLang, tr, type Lang } from "./i18n";
 
 const views = [
   { name: "All bookmarks", icon: Library },
@@ -95,7 +96,8 @@ export function Dashboard({
   const [layout, setLayout] = useState(
       localStorage.getItem("layout") ?? "grid",
     ),
-    [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
+    [dark, setDark] = useState(localStorage.getItem("theme") === "dark"),
+    [lang, setLang] = useState<Lang>(getSavedLang);
   const [editor, setEditor] = useState<Bookmark | null | undefined>(),
     [deleting, setDeleting] = useState<Bookmark | null>(null),
     [settings, setSettings] = useState(false),
@@ -112,7 +114,7 @@ export function Dashboard({
   const currentFolder = folders.index.get(category);
   const virtualFolder = !!currentFolder && !currentFolder.category;
   const topic = currentFolder?.category;
-  const heading = currentFolder?.name ?? view;
+  const heading = currentFolder?.name ?? tr(lang, view);
   const query = virtualFolder
     ? null
     : bookmarkQuery(
@@ -293,7 +295,7 @@ export function Dashboard({
           </button>
         </div>
         <div className="sideScroll">
-          <h2>Library</h2>
+          <h2>{tr(lang, "library")}</h2>
           <nav>
             {views.map(({ name, icon: Icon }) => (
               <button
@@ -302,7 +304,7 @@ export function Dashboard({
                 onClick={() => navigate(name)}
               >
                 <Icon size={17} />
-                {name}
+                {tr(lang, name)}
                 {name === "All bookmarks" && stats && (
                   <small>{stats.total}</small>
                 )}
@@ -310,7 +312,7 @@ export function Dashboard({
             ))}
           </nav>
           <div className="sideLabel">
-            <h2>Topics</h2>
+            <h2>{tr(lang, "topics")}</h2>
             <button
               className="icon"
               aria-label="Create category"
@@ -333,7 +335,7 @@ export function Dashboard({
           }}
         >
           <Settings size={18} />
-          Settings
+          {tr(lang, "settings")}
         </button>
       </aside>
       <main className="workspace">
@@ -351,7 +353,7 @@ export function Dashboard({
               ref={searchRef}
               type="search"
               aria-label="Search bookmarks"
-              placeholder="Search bookmarks…"
+              placeholder={tr(lang, "searchPlaceholder")}
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -361,13 +363,29 @@ export function Dashboard({
             <kbd>Ctrl K</kbd>
           </label>
           <div className="tools">
+            <select
+              className="langSelect"
+              aria-label={tr(lang, "language")}
+              value={lang}
+              onChange={(e) => {
+                const next = e.target.value as Lang;
+                setLang(next);
+                saveLang(next);
+              }}
+            >
+              {LANGUAGES.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
             <button
               className="primary"
               aria-label="Add bookmark"
               onClick={() => setEditor(null)}
             >
               <Plus size={17} />
-              <span>Add bookmark</span>
+              <span>{tr(lang, "addBookmark")}</span>
             </button>
             <button
               className="icon theme"
@@ -424,7 +442,7 @@ export function Dashboard({
                   <Icon size={18} />
                 </span>
                 <div>
-                  <span>{label}</span>
+                  <span>{tr(lang, label)}</span>
                   <strong>{stats?.[key] ?? "—"}</strong>
                 </div>
               </div>

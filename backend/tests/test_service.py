@@ -439,3 +439,44 @@ def test_real_world_social_handles_hashtags_and_modern_dev_links(database):
         topic("On-screen excerpts: Fable 5.2 + Higgsfield MCP Create SFX in Claude #aiagents")
         == "Information Technology / Artificial Intelligence"
     )
+
+
+def test_multilingual_khmer_and_chinese_topic_suggestions(database):
+    from app.page_metadata import PageMetadata
+
+    sessions, uid, _ = database
+    with sessions() as db:
+        categories = service.list_categories(db, uid)
+        by_id = {c["id"]: c["name"] for c in categories}
+
+        km_code_id, _ = service.categorize_capture(
+            categories,
+            "https://example.org/km-code",
+            "",
+            PageMetadata("រៀនសរសេរកូដសម្រាប់អ្នកចាប់ផ្តើម", "មេរៀនសរសេរកូដកម្មវិធី"),
+        )
+        assert by_id[km_code_id] == "Programming"
+
+        km_story_id, _ = service.categorize_capture(
+            categories,
+            "https://youtu.be/oU9MgKC4vCg",
+            "",
+            PageMetadata("រឿង Novel គុជអមតៈធៀននី Ep1734-1735 | សម្រាយរឿង Renegade Immortal"),
+        )
+        assert by_id[km_story_id] == "Entertainment"
+
+        zh_ai_id, _ = service.categorize_capture(
+            categories,
+            "https://example.org/zh-ai",
+            "",
+            PageMetadata("人工智能大模型实战指南", "深度学习与智能体开发"),
+        )
+        assert by_id[zh_ai_id] == "Artificial Intelligence"
+
+        zh_fin_id, _ = service.categorize_capture(
+            categories,
+            "https://example.org/zh-fin",
+            "",
+            PageMetadata("2026个人理财与股票投资策略", "长期基金投资"),
+        )
+        assert by_id[zh_fin_id] == "Finance"
