@@ -1126,3 +1126,30 @@ dialog::backdrop,
   font-size: 0.875rem;
   cursor: pointer;
 }
+
+.sideTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 12px;
+}
+
+.sideTags .tag.active {
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+  border-color: var(--accent, #2563eb);
+}
+
+.sideEmpty {
+  font-size: 0.8rem;
+  color: var(--muted, #64748b);
+}
+
+.addTagBtn {
+  border-style: dashed;
+  opacity: 0.8;
+}
+
+.addTagBtn:hover {
+  opacity: 1;
+}

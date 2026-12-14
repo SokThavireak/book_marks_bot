@@ -103,7 +103,10 @@ export function Dashboard({
     [settings, setSettings] = useState(false),
     [addingCategory, setAddingCategory] = useState(false),
     [categoryName, setCategoryName] = useState(""),
-    [categoryError, setCategoryError] = useState("");
+    [categoryError, setCategoryError] = useState(""),
+    [addingTag, setAddingTag] = useState(false),
+    [tagName, setTagName] = useState(""),
+    [tagError, setTagError] = useState("");
   const delayed = useDebounce(search),
     searchRef = useRef<HTMLInputElement>(null);
   const label = user.first_name || user.username || "Telegram user";
@@ -326,6 +329,40 @@ export function Dashboard({
             selected={category}
             open={openFolder}
           />
+          <div className="sideLabel">
+            <h2>{tr(lang, "tags")}</h2>
+            <button
+              className="icon"
+              aria-label={tr(lang, "createTag")}
+              onClick={() => {
+                setTagName("");
+                setTagError("");
+                setAddingTag(true);
+              }}
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          <div className="sideTags">
+            {tags.length ? (
+              tags.map((tag) => {
+                const active = tagId === String(tag.id);
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    className={active ? "tag active" : "tag"}
+                    aria-pressed={active}
+                    onClick={() => filterTag(active ? "" : String(tag.id))}
+                  >
+                    #{tag.name}
+                  </button>
+                );
+              })
+            ) : (
+              <span className="sideEmpty">{tr(lang, "noTagsYet")}</span>
+            )}
+          </div>
         </div>
         <button
           className="settings"
@@ -455,7 +492,7 @@ export function Dashboard({
             <>
               <div className="sectionhead">
                 <h2>
-                  {delayed ? "Search results" : "Saved links"}{" "}
+                  {delayed ? tr(lang, "searchResults") : tr(lang, "savedLinks")}{" "}
                   <small>{loading ? "…" : total}</small>
                 </h2>
                 <div className="filters">
@@ -472,8 +509,8 @@ export function Dashboard({
                         );
                       }}
                     >
-                      <option value="">All categories</option>
-                      <option value="0">Uncategorized</option>
+                      <option value="">{tr(lang, "allCategories")}</option>
+                      <option value="0">{tr(lang, "Uncategorized")}</option>
                       {categories.filter((topic) => !topic.site_key).map((topic) => (
                         <option key={topic.id} value={folderKey(categoryPath(topic.name))}>
                           {topic.name}
@@ -484,14 +521,14 @@ export function Dashboard({
                   <label>
                     <Globe />
                     <select aria-label="Filter by platform" value={platform} onChange={(e) => filterSource(e.target.value)}>
-                      <option value="">All platforms</option>
+                      <option value="">{tr(lang, "allPlatforms")}</option>
                       {sources.map((source) => <option key={source.key} value={source.key}>{source.name}</option>)}
                     </select>
                   </label>
                   <label>
                     <Tag />
                     <select aria-label="Filter by tag" value={tagId} onChange={(e) => filterTag(e.target.value)}>
-                      <option value="">All tags</option>
+                      <option value="">{tr(lang, "allTags")}</option>
                       {tags.map((tag) => <option key={tag.id} value={String(tag.id)}>{tag.name}</option>)}
                     </select>
                   </label>
@@ -639,6 +676,43 @@ export function Dashboard({
               Delete bookmark
             </button>
           </div>
+        </Dialog>
+      )}
+      {addingTag && (
+        <Dialog title={tr(lang, "createTag")} close={() => setAddingTag(false)}>
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api("/tags", "POST", { name: tagName.trim() });
+                setAddingTag(false);
+                reload("Tag created");
+              } catch (e) {
+                setTagError((e as Error).message);
+              }
+            }}
+          >
+            <label>
+              {tr(lang, "tagName")}
+              <input
+                value={tagName}
+                onChange={(e) => setTagName(e.target.value)}
+                maxLength={80}
+                placeholder="e.g. Python"
+                required
+              />
+            </label>
+            {tagError && <p className="error">{tagError}</p>}
+            <div className="actions">
+              <button type="button" onClick={() => setAddingTag(false)}>
+                {tr(lang, "cancel")}
+              </button>
+              <button type="submit" className="primary">
+                {tr(lang, "create")}
+              </button>
+            </div>
+          </form>
         </Dialog>
       )}
       {addingCategory && (

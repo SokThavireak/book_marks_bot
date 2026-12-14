@@ -340,6 +340,7 @@ def test_video_topic_requires_acceptance(worker, monkeypatch, url):
     response = deliver(url)
     assert "Link saved" in response.await_args_list[0].args[0]
     assert "Information Technology / Coding" in response.await_args.args[0]
+    assert "Auto tags: #Python, #Coding, #Tutorial" in response.await_args.args[0]
     accept = response.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
     assert "unavailable" in deliver(user=202, callback=accept).await_args.args[0]
     with worker() as db:
@@ -347,6 +348,7 @@ def test_video_topic_requires_acceptance(worker, monkeypatch, url):
         item = service.list_bookmarks(db, uid)[0][0]
         assert item["category_id"] is None
         assert not item["description"]
+        assert {t["name"] for t in item["tags"]} == {"Python", "Coding", "Tutorial"}
     assert "Filed under Information Technology / Coding" in deliver(callback=accept).await_args.args[0]
     with worker() as db:
         item = service.get_bookmark(db, uid, item["id"])
@@ -851,3 +853,33 @@ def test_start_and_language_command_switch_between_en_km_zh(worker):
 
     en_reply = deliver(callback="lang:en").await_args
     assert "Language set to English." in en_reply.args[0]
+
+
+def test_bot_add_create_and_filter_tags(worker):
+    saved = deliver("https://docs.python.org/3/tutorial/").await_args
+    buttons = [b for row in saved.kwargs["reply_markup"].inline_keyboard for b in row]
+    create_tag_cb = next(b.callback_data for b in buttons if b.text == "➕ Create tag")
+    add_tag_cb = next(b.callback_data for b in buttons if b.text == "🏷 Add tag")
+    assert add_tag_cb.startswith("tagpick:")
+
+    prompt = deliver(callback=create_tag_cb).await_args
+    assert "tag name" in prompt.args[0].lower()
+    item_id = create_tag_cb.split(":")[1]
+    updated = deliver(
+        "Python, Beginner",
+        reply_to=SimpleNamespace(text=prompt.args[0], from_user=SimpleNamespace(id=405)),
+    ).await_args
+    assert "#Python" in updated.args[0] and "#Beginner" in updated.args[0]
+
+    tags_reply = deliver("/tags").await_args
+    tag_buttons = [b for row in tags_reply.kwargs["reply_markup"].inline_keyboard for b in row]
+    python_btn = next(b for b in tag_buttons if b.text == "#Python")
+    filtered = deliver(callback=python_btn.callback_data).await_args
+    assert "Tag #Python (1)" in filtered.args[0]
+    assert "docs.python.org" in filtered.args[0]
+
+    # Standalone /newtag works too
+    created = deliver("/newtag Backend").await_args
+    assert "Created tag #Backend" in created.args[0]
+    picker = deliver(callback=f"tagpick:{item_id}:0").await_args
+    assert any(b.text == "#Backend" for row in picker.kwargs["reply_markup"].inline_keyboard for b in row)

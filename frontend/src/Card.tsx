@@ -208,6 +208,14 @@ export function Card({
             #{t.name}
           </button>
         ))}
+        <button
+          type="button"
+          className="tag addTagBtn"
+          aria-label={`Add tag to ${item.title}`}
+          onClick={onEdit}
+        >
+          + Tag
+        </button>
       </div>
       <footer>
         <CalendarDays size={13} />

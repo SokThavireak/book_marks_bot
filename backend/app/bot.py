@@ -52,6 +52,8 @@ from app.page_metadata import PageMetadata, fetch_metadata
 
 SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
 BOOKMARK_FOLDER_PROMPT = "Reply with the name of the new folder for this bookmark."
+BOOKMARK_TAG_PROMPT = "Reply with tag name(s) for this bookmark (comma-separated)."
+NEW_TAG_PROMPT = "Reply with the name of the new tag."
 
 
 class RateLimiter:
@@ -93,16 +95,46 @@ def folder_actions(item_id):
     return [button("Choose folder", f"pick:{item_id}:0"), button("Create folder", f"picknew:{item_id}")]
 
 
+def tag_actions(item_id):
+    return [button("🏷 Add tag", f"tagpick:{item_id}:0"), button("➕ Create tag", f"tagnew:{item_id}")]
+
+
 def filed_bookmark(item, name, lang="en"):
     return Response(
         bot_i18n.t(lang, "saved_under", name=name, title=item["title"][:120]),
-        [folder_actions(item["id"]), [dashboard_button()]],
+        [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]],
     )
 
 
 def bookmark_folder_prompt(item_id, error=""):
     prompt = f"{BOOKMARK_FOLDER_PROMPT}\nBookmark #{item_id}"
     return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
+
+
+def bookmark_tag_prompt(item_id, error=""):
+    prompt = f"{BOOKMARK_TAG_PROMPT}\nBookmark #{item_id}"
+    return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
+
+
+def tag_picker_response(db, uid, item_id, offset=0):
+    item = service.get_bookmark(db, uid, item_id)
+    tags = service.list_tags(db, uid)
+    attached = {t["id"] for t in item["tags"]}
+    rows = [
+        [button(f"{'✅ ' if t['id'] in attached else ''}#{t['name']}", f"tagtoggle:{item_id}:{t['id']}")]
+        for t in tags[offset : offset + 8]
+    ]
+    nav = []
+    if offset:
+        nav.append(button("Previous", f"tagpick:{item_id}:{max(0, offset - 8)}"))
+    if offset + 8 < len(tags):
+        nav.append(button("More tags", f"tagpick:{item_id}:{offset + 8}"))
+    if nav:
+        rows.append(nav)
+    rows.append([button("➕ Create tag", f"tagnew:{item_id}"), button("🏷 Filter by tag", "tags")])
+    rows.append([dashboard_button()])
+    current = ", ".join(f"#{t['name']}" for t in item["tags"]) or "None"
+    return Response(f"Tags for {item['title'][:120]}\nCurrent tags: {current}", rows)
 
 
 def language_buttons():
@@ -115,6 +147,7 @@ def menu(lang="en"):
         [
             button(bot_i18n.t(lang, "menu_bookmarks"), "bookmarks"),
             button(bot_i18n.t(lang, "menu_categories"), "categories"),
+            button("🏷 Tags", "tags"),
         ],
         [
             button(bot_i18n.t(lang, "menu_language"), "language"),
@@ -235,7 +268,7 @@ def capture_regular(db, uid, text, candidates, invalid):
         item, created, suggestions = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
-        actions = [folder_actions(item["id"]), [dashboard_button()]]
+        actions = [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
         if category_name:
             status = (
                 f"✅ Saved under {category_name}."
@@ -386,6 +419,68 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         if prompt is None:
             return Response("This folder is unavailable.", [[button("Categories", "categories")]])
         return Response(prompt, force_reply=True)
+    if action == "tags":
+        tags = service.list_tags(db, uid)
+        rows = [[button(f"#{t['name']}", f"tagview:{t['id']}:0")] for t in tags[:20]]
+        rows.append([button("➕ Create tag", "newtag"), dashboard_button()])
+        heading = "Choose a tag to filter your bookmarks:" if tags else "No tags yet. Tap Create tag to add one."
+        return Response(heading, rows)
+    if action == "newtag":
+        if not argument:
+            return Response(NEW_TAG_PROMPT, force_reply=True)
+        name = argument.strip()
+        if not name or len(name) > 80:
+            return Response("Use a tag name between 1 and 80 characters.", force_reply=True)
+        try:
+            tag = service.create_tag(db, uid, name)
+        except service.ServiceError as error:
+            if error.status_code != 409:
+                raise
+            return Response(f"Tag #{name} already exists.", [[button("🏷 Filter by tag", "tags")]])
+        return Response(f"✅ Created tag #{tag['name']}.", [[button("🏷 Filter by tag", "tags"), dashboard_button()]])
+    if match := re.fullmatch(r"tagview:([1-9][0-9]{0,17}):([0-9]{1,9})", action):
+        tid = int(match[1])
+        tags = service.list_tags(db, uid)
+        tag = next((t for t in tags if t["id"] == tid), None)
+        if tag is None:
+            return Response("That tag is unavailable.", [[button("🏷 Filter by tag", "tags")]])
+        items, total = service.list_bookmarks(db, uid, tag_id=tid, limit=8)
+        rows = [[button("🏷 All tags", "tags"), dashboard_button()]]
+        if not items:
+            return Response(f"No bookmarks tagged #{tag['name']} yet.", rows)
+        listing = "\n".join(f"{n}. {b['title'][:100]}\n{b['url'][:200]}" for n, b in enumerate(items, 1))
+        return Response(f"Tag #{tag['name']} ({total})\n\n{listing}", rows)
+    if match := re.fullmatch(r"tagpick:([1-9][0-9]{0,17}):([0-9]{1,9})", action):
+        return tag_picker_response(db, uid, int(match[1]), int(match[2]))
+    if match := re.fullmatch(r"tagtoggle:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
+        item_id, tid = int(match[1]), int(match[2])
+        item = service.get_bookmark(db, uid, item_id)
+        tags = service.list_tags(db, uid)
+        target = next((t for t in tags if t["id"] == tid), None)
+        if target is None:
+            return Response("That tag is unavailable.")
+        current_names = [t["name"] for t in item["tags"]]
+        if any(t["id"] == tid for t in item["tags"]):
+            updated = [t["name"] for t in item["tags"] if t["id"] != tid]
+        else:
+            updated = current_names + [target["name"]]
+        service.update_bookmark(db, uid, item_id, tags=updated)
+        return tag_picker_response(db, uid, item_id)
+    if match := re.fullmatch(r"(tagnew|bookmark-tag-reply):([1-9][0-9]{0,17})", action):
+        command, item_id = match.groups()
+        item = service.get_bookmark(db, uid, int(item_id))
+        if command == "tagnew":
+            return bookmark_tag_prompt(item_id)
+        new_names = [part.strip().lstrip("#") for part in argument.split(",") if part.strip().lstrip("#")]
+        if not new_names or any(len(n) > 80 for n in new_names):
+            return bookmark_tag_prompt(item_id, "Enter one or more tag names (max 80 characters each).")
+        merged = list(dict.fromkeys([t["name"] for t in item["tags"]] + new_names))[:32]
+        updated = service.update_bookmark(db, uid, int(item_id), tags=merged)
+        tag_list = ", ".join(f"#{t['name']}" for t in updated["tags"])
+        return Response(
+            f"✅ Tags saved: {tag_list}\n\n{updated['title'][:120]}",
+            [folder_actions(updated["id"]), tag_actions(updated["id"]), [dashboard_button()]],
+        )
     if action == "newfolder":
         if not argument:
             return Response(bot_library.FOLDER_PROMPT, force_reply=True)
@@ -498,6 +593,11 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif prompt.startswith(BOOKMARK_FOLDER_PROMPT + "\nBookmark #"):
                 item_id = prompt.split("\n", 2)[1].removeprefix("Bookmark #")
                 action, argument = f"bookmark-folder-reply:{item_id}", text.strip()
+            elif prompt.startswith(BOOKMARK_TAG_PROMPT + "\nBookmark #"):
+                item_id = prompt.split("\n", 2)[1].removeprefix("Bookmark #")
+                action, argument = f"bookmark-tag-reply:{item_id}", text.strip()
+            elif prompt.startswith(NEW_TAG_PROMPT):
+                action, argument = "newtag", text.strip()
             elif prompt.startswith(bot_video.CREATE_PROMPT + "\n"):
                 token = prompt.split("\n", 2)[1]
                 action, argument = f"vr-folder-reply:{token}", text.strip()
@@ -523,7 +623,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     options = {"reply_markup": markup, "disable_web_page_preview": True}
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
-    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:", "lang:")):
+    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:", "lang:", "tagpick:", "tagtoggle:", "tagview:")):
         try:
             await query.edit_message_text(result.text, **options)
         except BadRequest as error:
@@ -661,6 +761,7 @@ async def configure_chat_menu(bot):
             BotCommand("start", "Open the bookmark menu"),
             BotCommand("bookmarks", "Browse all bookmarks"),
             BotCommand("categories", "Browse category folders"),
+            BotCommand("tags", "Filter bookmarks by tag"),
             BotCommand("newfolder", "Create a folder"),
             BotCommand("topics", "Review saved video topics"),
             BotCommand("search", "Search bookmarks"),

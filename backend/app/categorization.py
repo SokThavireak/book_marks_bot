@@ -173,3 +173,57 @@ def rank_categories(url, context="", page=EMPTY_PAGE, custom_names=()):
         if score:
             scores.append((name, score))
     return sorted(scores, key=lambda item: -item[1])
+
+
+TAG_RULES = (
+    ("Python", ("python",)),
+    ("JavaScript", ("javascript", "js")),
+    ("TypeScript", ("typescript",)),
+    ("React", ("react", "reactjs", "nextjs", "jsx")),
+    ("AI", ("ai", "llm", "gpt", "chatgpt", "openai", "anthropic", "aiagents", "aiengineer", "人工智能", "大模型", "បញ្ញាសិប្បនិម្មិត")),
+    ("Claude", ("claude",)),
+    ("MCP", ("mcp",)),
+    ("Coding", ("coding", "programming", "webdev", "developer", "សរសេរកូដ", "编程")),
+    ("Beginner", ("beginner", "beginners", "入門", "入门", "អ្នកចាប់ផ្តើម")),
+    ("Tutorial", ("tutorial", "course", "guide", "how to", "មេរៀន", "教程")),
+    ("Design", ("design", "figma", "ui", "ux", "រចនា", "设计")),
+    ("Docker", ("docker", "kubernetes")),
+    ("SQL", ("sql", "database", "postgres", "postgresql")),
+    ("Obsidian", ("obsidian",)),
+    ("Productivity", ("productivity", "workflow", "notes", "效率")),
+    ("Finance", ("finance", "investing", "stocks", "金融", "投资", "ហិរញ្ញវត្ថុ")),
+    ("Business", ("business", "startup", "strategy", "商业", "创业", "អាជីវកម្ម")),
+)
+
+
+def suggest_tags(text: str, *, limit: int = 4) -> list[str]:
+    if not text:
+        return []
+    raw = text.casefold()
+    padded = f" {' '.join(words(text))} "
+    token_list = padded.split()
+    matched = []
+    for label, keys in TAG_RULES:
+        for key in keys:
+            if any(ord(ch) > 127 for ch in key):
+                hit = key.casefold() in raw
+            elif " " in key:
+                hit = f" {key} " in padded
+            elif key in COMPOUND_KEYWORDS:
+                hit = f" {key} " in padded or any(key in tok for tok in token_list)
+            else:
+                hit = f" {key} " in padded
+            if hit:
+                matched.append(label)
+                break
+        if len(matched) >= limit:
+            return matched
+    # Fall back to explicit hashtags in the video caption/title if slots remain.
+    seen = {t.casefold() for t in matched}
+    for hashtag in re.findall(r"#([A-Za-z0-9_]{2,32})", text):
+        if hashtag.casefold() not in seen:
+            seen.add(hashtag.casefold())
+            matched.append(hashtag)
+            if len(matched) >= limit:
+                break
+    return matched

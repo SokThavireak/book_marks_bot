@@ -11,7 +11,7 @@ from telegram.error import TelegramError
 
 from . import bot_library, service, video_reader, video_review
 from .bookmark_titles import bookmark_title, has_placeholder_title
-from .categorization import rank_categories
+from .categorization import rank_categories, suggest_tags
 from .models import LoginCredential, User
 from .page_metadata import fetch_metadata
 
@@ -207,7 +207,18 @@ async def send_review(job, message, attachment, session_factory):
             review = video_review.publish_video_review(
                 db, job.uid, review["token"], summary=summary, category_name=topic(evidence), basis=basis
             )
+            auto_tags = suggest_tags(evidence)
+            if auto_tags:
+                current = service.get_bookmark(db, job.uid, job.bookmark_id)
+                existing_names = [t["name"] for t in current["tags"]]
+                existing_keys = {name.casefold() for name in existing_names}
+                merged = existing_names + [t for t in auto_tags if t.casefold() not in existing_keys]
+                service.update_bookmark(db, job.uid, job.bookmark_id, tags=merged[:32])
+    else:
+        auto_tags = []
     text, rows = proposal(review)
+    if auto_tags:
+        text += "\nAuto tags: " + ", ".join(f"#{tag}" for tag in auto_tags)
     if reason:
         text += "\n" + reason[:250]
     await message.reply_text(
