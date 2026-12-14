@@ -858,9 +858,13 @@ def test_start_and_language_command_switch_between_en_km_zh(worker):
 def test_bot_add_create_and_filter_tags(worker):
     saved = deliver("https://docs.python.org/3/tutorial/").await_args
     buttons = [b for row in saved.kwargs["reply_markup"].inline_keyboard for b in row]
-    create_tag_cb = next(b.callback_data for b in buttons if b.text == "➕ Create tag")
+    assert not any(b.text == "➕ Create tag" for b in buttons)
     add_tag_cb = next(b.callback_data for b in buttons if b.text == "🏷 Add tag")
     assert add_tag_cb.startswith("tagpick:")
+
+    picker = deliver(callback=add_tag_cb).await_args
+    picker_buttons = [b for row in picker.kwargs["reply_markup"].inline_keyboard for b in row]
+    create_tag_cb = next(b.callback_data for b in picker_buttons if b.text == "➕ Create tag")
 
     prompt = deliver(callback=create_tag_cb).await_args
     assert "tag name" in prompt.args[0].lower()
@@ -878,8 +882,12 @@ def test_bot_add_create_and_filter_tags(worker):
     assert "Tag #Python (1)" in filtered.args[0]
     assert "docs.python.org" in filtered.args[0]
 
-    # Standalone /newtag works too
+    # Standalone /newtag works too and toggling multiple tags keeps previous ones
     created = deliver("/newtag Backend").await_args
     assert "Created tag #Backend" in created.args[0]
     picker = deliver(callback=f"tagpick:{item_id}:0").await_args
-    assert any(b.text == "#Backend" for row in picker.kwargs["reply_markup"].inline_keyboard for b in row)
+    backend_cb = next(
+        b.callback_data for row in picker.kwargs["reply_markup"].inline_keyboard for b in row if b.text == "#Backend"
+    )
+    toggled = deliver(callback=backend_cb).await_args
+    assert "#Python" in toggled.args[0] and "#Beginner" in toggled.args[0] and "#Backend" in toggled.args[0]

@@ -96,7 +96,7 @@ def folder_actions(item_id):
 
 
 def tag_actions(item_id):
-    return [button("🏷 Add tag", f"tagpick:{item_id}:0"), button("➕ Create tag", f"tagnew:{item_id}")]
+    return [button("🏷 Add tag", f"tagpick:{item_id}:0")]
 
 
 def filed_bookmark(item, name, lang="en"):
@@ -134,7 +134,10 @@ def tag_picker_response(db, uid, item_id, offset=0):
     rows.append([button("➕ Create tag", f"tagnew:{item_id}"), button("🏷 Filter by tag", "tags")])
     rows.append([dashboard_button()])
     current = ", ".join(f"#{t['name']}" for t in item["tags"]) or "None"
-    return Response(f"Tags for {item['title'][:120]}\nCurrent tags: {current}", rows)
+    return Response(
+        f"Tags for {item['title'][:120]}\nCurrent tags: {current}\nTap tags to add or remove (you can choose more than one).",
+        rows,
+    )
 
 
 def language_buttons():
