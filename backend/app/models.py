@@ -36,6 +36,7 @@ class User(Updated, Base):
     username: Mapped[str | None] = mapped_column(String(255))
     first_name: Mapped[str | None] = mapped_column(String(255))
     bot_signed_out: Mapped[bool] = mapped_column(server_default=false())
+    language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
 
 
 class LoginCredential(Created, Base):

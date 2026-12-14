@@ -680,7 +680,12 @@ def test_start_offers_sign_in_and_login_deep_link_returns_private_button(worker,
 def test_new_bot_user_stays_signed_out_until_dashboard_login(worker):
     welcome = deliver("/start", user=303).await_args
     rows = welcome.kwargs["reply_markup"].inline_keyboard
-    assert [button.callback_data for row in rows for button in row] == ["login"]
+    assert [button.callback_data for row in rows for button in row] == [
+        "login",
+        "lang:en",
+        "lang:km",
+        "lang:zh",
+    ]
     reply = deliver("/login", user=303).await_args
     link = reply.kwargs["reply_markup"].inline_keyboard[0][0].url
     assert "signed out" in deliver("/bookmarks", user=303).await_args.args[0].lower()
@@ -760,7 +765,9 @@ def test_logout_locks_bookmark_actions_until_explicit_login(worker):
     ):
         assert "signed out" in reply.await_args.args[0].lower()
         rows = reply.await_args.kwargs["reply_markup"].inline_keyboard
-        assert [button.callback_data for row in rows for button in row] == ["login"]
+        callbacks = [button.callback_data for row in rows for button in row]
+        assert callbacks[0] == "login"
+        assert all(c == "login" or c.startswith("lang:") for c in callbacks)
 
     assert deliver(callback="login").await_args.kwargs["reply_markup"]
     assert "signed out" in deliver("/bookmarks").await_args.args[0].lower()
@@ -823,3 +830,24 @@ def test_configures_native_chat_menu(monkeypatch, url):
         assert menu.text == "Open" and menu.web_app.url == "https://dashboard.example/telegram"
     else:
         assert isinstance(menu, MenuButtonCommands)
+
+
+def test_start_and_language_command_switch_between_en_km_zh(worker):
+    start_reply = deliver("/start").await_args
+    start_callbacks = [b.callback_data for row in start_reply.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert {"lang:en", "lang:km", "lang:zh"}.issubset(start_callbacks)
+
+    lang_reply = deliver("/language").await_args
+    lang_buttons = [b.callback_data for row in lang_reply.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert lang_buttons == ["lang:en", "lang:km", "lang:zh"]
+
+    km_reply = deliver(callback="lang:km").await_args
+    assert "ភាសាខ្មែរ" in km_reply.args[0]
+    assert "តំណភ្ជាប់" in deliver("/help").await_args.args[0]
+
+    zh_reply = deliver(callback="lang:zh").await_args
+    assert "中文" in zh_reply.args[0]
+    assert "欢迎使用 Smart Bookmark" in deliver("/start").await_args.args[0]
+
+    en_reply = deliver(callback="lang:en").await_args
+    assert "Language set to English." in en_reply.args[0]

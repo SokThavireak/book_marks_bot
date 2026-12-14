@@ -36,7 +36,7 @@ from telegram.ext import (
     filters,
 )
 
-from app import bot_library, bot_video, service, video_review
+from app import bot_i18n, bot_library, bot_video, service, video_review
 from app.auth import issue_token, mini_app_url, now, sign_out_account
 from app.bookmark_titles import bookmark_title, has_placeholder_title
 from app.bot_links import (
@@ -93,9 +93,9 @@ def folder_actions(item_id):
     return [button("Choose folder", f"pick:{item_id}:0"), button("Create folder", f"picknew:{item_id}")]
 
 
-def filed_bookmark(item, name):
+def filed_bookmark(item, name, lang="en"):
     return Response(
-        f"✅ Saved under {name}.\n\n{item['title'][:120]}",
+        bot_i18n.t(lang, "saved_under", name=name, title=item["title"][:120]),
         [folder_actions(item["id"]), [dashboard_button()]],
     )
 
@@ -105,19 +105,30 @@ def bookmark_folder_prompt(item_id, error=""):
     return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
 
 
-def menu():
+def language_buttons():
+    return [[button(label, f"lang:{code}") for code, label in bot_i18n.LANGUAGES]]
+
+
+def menu(lang="en"):
     return [
         [dashboard_button()],
-        [button("My Bookmarks", "bookmarks"), button("Categories", "categories")],
-        [button("Help", "help"), button("Sign out", "logout")],
+        [
+            button(bot_i18n.t(lang, "menu_bookmarks"), "bookmarks"),
+            button(bot_i18n.t(lang, "menu_categories"), "categories"),
+        ],
+        [
+            button(bot_i18n.t(lang, "menu_language"), "language"),
+            button(bot_i18n.t(lang, "menu_help"), "help"),
+            button(bot_i18n.t(lang, "menu_logout"), "logout"),
+        ],
     ]
 
 
-def sign_in_menu():
-    return [[button(SIGN_IN_BUTTON, "login")]]
+def sign_in_menu(lang="en"):
+    return [[button(bot_i18n.t(lang, "sign_in_button"), "login")]]
 
 
-def capture(db, uid, text, hidden_urls):
+def capture(db, uid, text, hidden_urls, lang="en"):
     urls = service.extract_urls(text)
     for url in hidden_urls:
         if url not in urls and len(urls) < 20:
@@ -131,9 +142,7 @@ def capture(db, uid, text, hidden_urls):
         except ValueError:
             invalid += 1
     if not candidates:
-        return Response(
-            "Send or forward a valid HTTP or HTTPS link. You can save up to 20 links per message."
-        )
+        return Response(bot_i18n.t(lang, "invalid_url"))
 
     video_urls = [url for url in candidates if video_review.video_platform(url)]
     if video_urls:
@@ -264,39 +273,45 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         action = argument
     account_action = action in account_commands
     user = db.get(User, uid)
+    lang = bot_i18n.normalize_language(user.language)
+    has_password = db.get(LoginCredential, uid) is not None
+    needs_login = user.bot_signed_out or not has_password
+    if action == "language":
+        return Response(bot_i18n.t(lang, "choose_language"), language_buttons())
+    if action.startswith("lang:"):
+        chosen = action.split(":", 1)[1]
+        if chosen not in bot_i18n.LANGUAGE_CODES:
+            raise service.ServiceError(400, "Unsupported language.")
+        user.language = chosen
+        db.commit()
+        rows = sign_in_menu(chosen) if needs_login else menu(chosen)
+        return Response(bot_i18n.t(chosen, "language_updated"), rows)
     if action == "logout":
         sign_out_account(db, uid)
         return Response(
-            "Signed out of Smart Bookmark in Telegram and the dashboard.",
-            sign_in_menu(),
+            bot_i18n.t(lang, "logged_out"),
+            sign_in_menu(lang),
             menu_status=(uid, False),
         )
-    has_password = db.get(LoginCredential, uid) is not None
-    needs_login = user.bot_signed_out or not has_password
     if needs_login and not account_action:
-        prompt = "Welcome to Smart Bookmark!\n\n" if action == "start" else ""
+        prompt = bot_i18n.t(lang, "welcome_signed_out") if action == "start" else ""
+        rows = sign_in_menu(lang) + (language_buttons() if action == "start" else [])
         return Response(
-            prompt + "You’re signed out. Sign in to view or save bookmarks.",
-            sign_in_menu(),
+            prompt + bot_i18n.t(lang, "signed_out_notice"),
+            rows,
             menu_status=(uid, False) if action == "start" else None,
         )
     if action in {"start", "library:menu"}:
+        rows = menu(lang) + (language_buttons() if action == "start" else [])
         return Response(
-            "Welcome to Smart Bookmark!\n\nSend or forward any link to me. "
-            "I’ll ask you to approve topics for Facebook, TikTok and Instagram videos. "
-            "For other links, I’ll file clear matches automatically.",
-            menu(),
+            bot_i18n.t(lang, "welcome_signed_in"),
+            rows,
             menu_status=(uid, True) if action == "start" else None,
         )
     if action == "help":
         return Response(
-            "Send up to 20 HTTP or HTTPS links at once. For Facebook, TikTok and Instagram videos, "
-            "review the suggested topic and tap Accept folder to file it. "
-            "If playback is blocked, send the video with its link in the caption.\n\n"
-            "/bookmarks — all bookmarks\n/categories — browse folders\n/newfolder — create a folder\n"
-            "/search keyword — find links\n/topics — review saved videos\n/stats — bookmark counts\n"
-            "/create_account — sign up\n/login — sign in\n/logout — sign out of the bot",
-            menu(),
+            bot_i18n.t(lang, "help"),
+            menu(lang),
         )
     if account_action or action == "web":
         try:
@@ -414,7 +429,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
                 return Response("This category is unavailable.")
             item = service.update_bookmark(db, uid, int(item_id), category_id=cid)
             name = category["name"] if category else "Uncategorized"
-            return filed_bookmark(item, name)
+            return filed_bookmark(item, name, lang)
         if command == "batch":
             page = PageMetadata(item["title"], item["description"] or "")
             _, suggestions = service.categorize_capture(categories, item["url"], "", page)
@@ -435,7 +450,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         rows.append([button("Uncategorized", f"set:{item_id}:0")])
         return Response(f"Choose a folder for {item['title'][:120]}", rows)
     if action == "capture":
-        return capture(db, uid, text, hidden_urls)
+        return capture(db, uid, text, hidden_urls, lang)
     return Response("Use /help to see available commands.")
 
 
@@ -508,7 +523,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     options = {"reply_markup": markup, "disable_web_page_preview": True}
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
-    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:")):
+    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:", "lang:")):
         try:
             await query.edit_message_text(result.text, **options)
         except BadRequest as error:
@@ -650,6 +665,7 @@ async def configure_chat_menu(bot):
             BotCommand("topics", "Review saved video topics"),
             BotCommand("search", "Search bookmarks"),
             BotCommand("stats", "Show bookmark counts"),
+            BotCommand("language", "Choose language"),
             BotCommand("create_account", "Create a Smart Bookmark account"),
             BotCommand("login", "Sign in to dashboard"),
             BotCommand("logout", "Sign out of the bot"),
