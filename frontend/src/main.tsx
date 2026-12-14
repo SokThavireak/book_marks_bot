@@ -7,6 +7,7 @@ import "./styles.css";
 
 const launch = new URLSearchParams(location.hash.slice(1));
 const launchToken = launch.get("token");
+const tgWebAppData = launch.get("tgWebAppData");
 const setup = launch.get("setup") === "1";
 const loginPath = location.pathname.replace(/\/$/, "").endsWith("/login");
 
@@ -26,7 +27,16 @@ function App() {
     if (!showLoginFirst) {
       authenticate()
         .then(setUser)
-        .catch((e) => {
+        .catch(async (e) => {
+          if (e instanceof ApiError && e.status === 401 && tgWebAppData) {
+            try {
+              setUser(await authenticate("/auth/telegram", { init_data: tgWebAppData }));
+              return;
+            } catch (tgError) {
+              if (!(tgError instanceof ApiError && tgError.status === 401)) setError(tgError instanceof Error ? tgError.message : "");
+              return;
+            }
+          }
           if (!(e instanceof ApiError && e.status === 401)) setError(e.message);
         })
         .finally(() => setReady(true));

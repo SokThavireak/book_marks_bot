@@ -25,6 +25,8 @@ import {
   ChevronLeft,
   ArrowDownUp,
   SlidersHorizontal,
+  Globe,
+  Tag,
   PanelLeftClose,
   LogOut,
   Check,
@@ -46,7 +48,6 @@ import {
   categoryFolders,
   categoryPath,
   folderKey,
-  folderOrder,
 } from "./categoryFolders";
 import { Editor } from "./Editor";
 
@@ -71,6 +72,7 @@ export function Dashboard({
 }) {
   const [categories, setCategories] = useState<Category[]>([]),
     [sources, setSources] = useState<SourceGroup[]>([]),
+    [tags, setTags] = useState<Bookmark["tags"]>([]),
     [stats, setStats] = useState<Stats | null>(null),
     [items, setItems] = useState<Bookmark[]>([]),
     [total, setTotal] = useState(0);
@@ -80,6 +82,8 @@ export function Dashboard({
   }, []);
   const [view, setView] = useState("All bookmarks"),
     [category, setCategory] = useState(""),
+    [platform, setPlatform] = useState(""),
+    [tagId, setTagId] = useState(""),
     [search, setSearch] = useState(""),
     [sort, setSort] = useState("newest"),
     [page, setPage] = useState(1),
@@ -102,22 +106,13 @@ export function Dashboard({
     searchRef = useRef<HTMLInputElement>(null);
   const label = user.first_name || user.username || "Telegram user";
   const folders = useMemo(
-    () => categoryFolders(sources, categories),
-    [sources, categories],
+    () => categoryFolders(categories),
+    [categories],
   );
   const currentFolder = folders.index.get(category);
-  const sourceRoot = currentFolder?.path.length === 1;
-  const virtualFolder =
-    !!currentFolder &&
-    !currentFolder.category &&
-    !(sourceRoot && currentFolder.source.has_direct_links);
-  const topic =
-    currentFolder?.category ??
-    categories.find((item) => String(item.id) === category);
-  const heading =
-    currentFolder?.name ?? (topic ? categoryPath(topic.name).at(-1) : view);
-  const sourceFolder =
-    currentFolder && folders.index.get(folderKey(currentFolder.source.key));
+  const virtualFolder = !!currentFolder && !currentFolder.category;
+  const topic = currentFolder?.category;
+  const heading = currentFolder?.name ?? view;
   const query = virtualFolder
     ? null
     : bookmarkQuery(
@@ -129,7 +124,8 @@ export function Dashboard({
         sort,
         page,
         view === "Recently added",
-        currentFolder && { key: currentFolder.source.key, root: sourceRoot },
+        platform,
+        tagId,
       );
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -168,14 +164,16 @@ export function Dashboard({
       summaryPending = true;
       const signal = requestSignal();
       try {
-        const [cats, sourceGroups, summary] = await Promise.all([
+        const [cats, sourceGroups, availableTags, summary] = await Promise.all([
           api<Category[]>("/categories", "GET", undefined, signal),
           api<SourceGroup[]>("/sources", "GET", undefined, signal),
+          api<Bookmark["tags"]>("/tags", "GET", undefined, signal),
           api<Stats>("/stats", "GET", undefined, signal),
         ]);
         if (lifetime.signal.aborted) return;
         setCategories(cats);
         setSources(sourceGroups);
+        setTags(availableTags);
         setStats(summary);
       } catch (error) {
         if (!lifetime.signal.aborted && reportError) setToast((error as Error).message);
@@ -251,6 +249,16 @@ export function Dashboard({
   function openFolder(key: string) {
     navigate("All bookmarks", key);
   }
+  function filterSource(key: string) {
+    setPlatform(key);
+    setPreviewId(null);
+    setPage(1);
+  }
+  function filterTag(id: string) {
+    setTagId(id);
+    setPreviewId(null);
+    setPage(1);
+  }
   function newCategory() {
     setCategoryError("");
     setCategoryName("");
@@ -302,7 +310,7 @@ export function Dashboard({
             ))}
           </nav>
           <div className="sideLabel">
-            <h2>Sources</h2>
+            <h2>Topics</h2>
             <button
               className="icon"
               aria-label="Create category"
@@ -386,10 +394,7 @@ export function Dashboard({
                   Library
                 </button>
                 {currentFolder.path.map((part, index) => {
-                  const key = folderKey(
-                    currentFolder.source.key,
-                    currentFolder.path.slice(1, index + 1),
-                  );
+                  const key = folderKey(currentFolder.path.slice(0, index + 1));
                   return (
                     <Fragment key={key}>
                       <ChevronRight size={13} aria-hidden="true" />
@@ -451,18 +456,25 @@ export function Dashboard({
                     >
                       <option value="">All categories</option>
                       <option value="0">Uncategorized</option>
-                      {sourceFolder
-                        ? folderOrder([sourceFolder]).map((folder) => (
-                            <option key={folder.key} value={folder.key}>
-                              {"\u00a0\u00a0".repeat(folder.path.length - 1)}
-                              {folder.name}
-                            </option>
-                          ))
-                        : categories.map((topic) => (
-                            <option key={topic.id} value={topic.id}>
-                              {topic.name}
-                            </option>
-                          ))}
+                      {categories.filter((topic) => !topic.site_key).map((topic) => (
+                        <option key={topic.id} value={folderKey(categoryPath(topic.name))}>
+                          {topic.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <Globe />
+                    <select aria-label="Filter by platform" value={platform} onChange={(e) => filterSource(e.target.value)}>
+                      <option value="">All platforms</option>
+                      {sources.map((source) => <option key={source.key} value={source.key}>{source.name}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    <Tag />
+                    <select aria-label="Filter by tag" value={tagId} onChange={(e) => filterTag(e.target.value)}>
+                      <option value="">All tags</option>
+                      {tags.map((tag) => <option key={tag.id} value={String(tag.id)}>{tag.name}</option>)}
                     </select>
                   </label>
                   <label>
@@ -518,9 +530,11 @@ export function Dashboard({
                       key={item.id}
                       item={item}
                       category={categories.find(
-                        (c) => c.id === item.category_id,
+                        (c) => c.id === item.category_id && !c.site_key,
                       )}
                       onOpenFolder={openFolder}
+                      onFilterSource={filterSource}
+                      onFilterTag={filterTag}
                       previewActive={previewId === item.id}
                       startPreview={setPreviewId}
                       stopPreview={stopPreview}
@@ -551,7 +565,7 @@ export function Dashboard({
                   </h2>
                   <p>
                     {stats?.total
-                      ? "Try another search or category."
+                      ? "Try another search or filter."
                       : "Send a link to the Telegram bot or add a bookmark here."}
                   </p>
                 </section>

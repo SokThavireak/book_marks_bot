@@ -39,6 +39,8 @@ export function Card({
   item,
   category,
   onOpenFolder,
+  onFilterSource,
+  onFilterTag,
   onFavorite,
   onEdit,
   onDelete,
@@ -50,6 +52,8 @@ export function Card({
   item: Bookmark;
   category?: Category;
   onOpenFolder: (key: string) => void;
+  onFilterSource: (key: string) => void;
+  onFilterTag: (id: string) => void;
   onFavorite: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -82,11 +86,6 @@ export function Card({
   const date = new Date(item.created_at);
   const video = videoPreview(item.url);
   const folderPath = category ? categoryPath(category.name) : [];
-  const sourceFolder = folderKey(item.source.key);
-  const topicFolder =
-    category?.site_key === item.source.key
-      ? sourceFolder
-      : folderKey(item.source.key, folderPath);
   return (
     <article className={"card " + theme.color}>
       <div className="cardtop">
@@ -97,7 +96,7 @@ export function Card({
           className="domain"
           type="button"
           title={item.domain}
-          onClick={() => onOpenFolder(sourceFolder)}
+          onClick={() => onFilterSource(item.source.key)}
         >
           {item.source.name}
         </button>
@@ -193,7 +192,7 @@ export function Card({
             className="chip"
             type="button"
             title={category.name}
-            onClick={() => onOpenFolder(topicFolder)}
+            onClick={() => onOpenFolder(folderKey(folderPath))}
           >
             <Folder size={12} aria-hidden="true" />
             {folderPath.at(-1)}
@@ -205,9 +204,9 @@ export function Card({
           </span>
         )}
         {item.tags.map((t) => (
-          <span className="tag" key={t.id}>
+          <button type="button" className="tag" key={t.id} onClick={() => onFilterTag(String(t.id))}>
             #{t.name}
-          </span>
+          </button>
         ))}
       </div>
       <footer>

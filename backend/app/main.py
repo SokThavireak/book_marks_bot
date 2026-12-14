@@ -1,3 +1,4 @@
+import os
 from collections import OrderedDict
 from hmac import compare_digest
 from pathlib import Path
@@ -155,6 +156,19 @@ def password_login(payload: schemas.PasswordLogin, request: Request, response: R
     return sign_in(request, response, db, user_id, raw)
 
 
+@api.post("/auth/telegram")
+def telegram_login(payload: schemas.TelegramAuth, request: Request, response: Response, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    claimed = auth.login_with_telegram_webapp(
+        db, payload.init_data, os.getenv("TELEGRAM_BOT_TOKEN", "")
+    )
+    if claimed is None:
+        raise HTTPException(401, "Sign in to the Telegram bot first or use your password.")
+    user_id, raw = claimed
+    return sign_in(request, response, db, user_id, raw)
+
+
 def set_session_cookie(request, response, raw, max_age):
     name = session_cookie_name(request)
     embedded = name == EMBEDDED_COOKIE
@@ -201,6 +215,7 @@ def bookmarks(
     session: Current,
     q: str = Query("", max_length=512),
     category_id: int | None = Query(None, ge=0, le=schemas.MAX_ID),
+    tag_id: int | None = Query(None, gt=0, le=schemas.MAX_ID),
     favorite: bool | None = None,
     sort: Literal["newest", "oldest", "title"] = "newest",
     page: int = Query(1, ge=1, le=10000000),
@@ -215,6 +230,7 @@ def bookmarks(
         q=q,
         category_id=category_id or None,
         uncategorized=category_id == 0,
+        tag_id=tag_id,
         favorite=favorite,
         sort=sort,
         offset=(page - 1) * page_size,

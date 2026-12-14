@@ -453,6 +453,7 @@ h2 {
 }
 .filters {
   gap: 8px;
+  flex-wrap: wrap;
 }
 .filters label,
 .segmented {

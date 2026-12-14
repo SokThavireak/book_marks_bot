@@ -333,3 +333,109 @@ def test_deleting_legacy_folder_invalidates_pending_review(database):
         with pytest.raises(service.ServiceError):
             video_review.accept_video_review(db, uid, review["token"])
         assert service.get_bookmark(db, uid, item["id"])["category_id"] is None
+
+
+def test_repeated_host_preserves_topic_and_user_folder(database):
+    sessions, uid, _ = database
+    with sessions() as db:
+        custom = service.create_category(db, uid, "example.com")
+        coding = next(c for c in service.list_categories(db, uid) if c["name"] == "Programming")
+        for index in range(6):
+            item, _ = service.create_bookmark(
+                db,
+                uid,
+                f"https://example.com/post/{index}",
+                category_id=coding["id"],
+                automatic_category=True,
+            )
+        assert service.get_bookmark(db, uid, item["id"])["category_id"] == coding["id"]
+        assert service.list_bookmarks(db, uid, source="example.com", category_id=coding["id"])[1] == 6
+        assert (
+            next(c for c in service.list_categories(db, uid) if c["id"] == custom["id"])["site_key"]
+            is None
+        )
+
+
+def test_legacy_source_only_record_is_still_findable_without_topic(database):
+    from app.models import Category
+
+    sessions, uid, _ = database
+    with sessions() as db:
+        old = service.create_category(db, uid, "YouTube")
+        db.get(Category, old["id"]).site_key = "youtube.com"
+        db.commit()
+        service.create_bookmark(db, uid, "https://youtu.be/clip", category_id=old["id"])
+        assert service.list_bookmarks(db, uid, source="youtube.com", uncategorized=True)[1] == 1
+        assert service.stats(db, uid)["uncategorized"] == 1
+
+
+def test_ranking_distinguishes_video_format_and_topic(database):
+    from app.bot_video import topic
+    from app.page_metadata import PageMetadata
+
+    sessions, uid, _ = database
+    with sessions() as db:
+        categories = service.list_categories(db, uid)
+        url = "https://www.youtube.com/watch?v=abc&utm_campaign=coding-python"
+        assert service.categorize_capture(categories, url, "", PageMetadata("New video"))[0] is None
+        result, _ = service.categorize_capture(categories, url, "", PageMetadata("Python programming"))
+        assert result == next(c["id"] for c in categories if c["name"] == "Programming")
+    assert topic("Python finance investing stocks") == "Finance"
+    assert topic("Programming and design") == "Videos / Other"
+    assert topic("Watch this video") == "Videos / Other"
+
+
+def test_real_world_social_handles_hashtags_and_modern_dev_links(database):
+    from app.bot_video import topic
+    from app.page_metadata import PageMetadata
+
+    sessions, uid, _ = database
+    with sessions() as db:
+        categories = service.list_categories(db, uid)
+        by_id = {c["id"]: c["name"] for c in categories}
+
+        tiktok_ai, _ = service.categorize_capture(
+            categories, "https://www.tiktok.com/@maverickgpt?is_from_webapp=1", "", PageMetadata()
+        )
+        assert tiktok_ai is None  # handle-only signal suggests AI without over-confident auto-filing
+        _, suggested_ai = service.categorize_capture(
+            categories, "https://www.tiktok.com/@maverickgpt?is_from_webapp=1", "", PageMetadata()
+        )
+        assert suggested_ai[0]["name"] == "Artificial Intelligence"
+
+        _, suggested_design = service.categorize_capture(
+            categories, "https://www.tiktok.com/@marcelodesignx?is_from_webapp=1", "", PageMetadata()
+        )
+        assert suggested_design[0]["name"] == "Design"
+
+        react_id, _ = service.categorize_capture(
+            categories,
+            "https://react.dev/learn",
+            "",
+            PageMetadata("Quick Start – React", "The library for web and native user interfaces"),
+        )
+        assert by_id[react_id] == "Programming"
+
+        raindrop_id, _ = service.categorize_capture(
+            categories,
+            "https://app.raindrop.io/my/78061111",
+            "",
+            PageMetadata("Raindrop.io — All in One Bookmark Manager"),
+        )
+        assert by_id[raindrop_id] == "Productivity"
+
+        fb_reel_id, _ = service.categorize_capture(
+            categories,
+            "https://www.facebook.com/reel/1854912548967551",
+            "",
+            PageMetadata(
+                "Create SFX with Higgsfield MCP in Claude #aiengineer #webdev #aiagents",
+                "Create SFX with Higgsfield MCP in Claude #aiagents",
+            ),
+        )
+        assert by_id[fb_reel_id] == "Artificial Intelligence"
+
+    assert (
+        topic("On-screen excerpts: Fable 5.2 + Higgsfield MCP Create SFX in Claude #aiagents")
+        == "Information Technology / Artificial Intelligence"
+    )

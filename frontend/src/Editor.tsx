@@ -94,7 +94,7 @@ export function Editor({
           >
             {!item && <option value="auto">Automatic</option>}
             <option value="">Uncategorized</option>
-            {categories.map((c) => (
+            {categories.filter((c) => !c.site_key || c.id === item?.category_id).map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>

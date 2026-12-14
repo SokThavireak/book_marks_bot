@@ -693,7 +693,7 @@ def test_new_bot_user_stays_signed_out_until_dashboard_login(worker):
         for button in row
     }
     saved = deliver("https://youtu.be/example", user=303).await_args.args[0]
-    assert "Saved under Entertainment" in saved
+    assert "Link saved" in saved and "leave it unsorted" in saved
 
 
 @pytest.mark.parametrize("command", ["/create_account", "/start create_account"])

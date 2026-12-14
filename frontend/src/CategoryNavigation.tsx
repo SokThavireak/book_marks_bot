@@ -55,7 +55,7 @@ export function FolderNavigation({
     </ul>
   );
   return (
-    <nav className="folderNav" aria-label="Source folders">
+    <nav className="folderNav" aria-label="Topic folders">
       {branch(folders)}
     </nav>
   );

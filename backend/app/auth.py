@@ -2,9 +2,11 @@
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qsl
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -112,6 +114,47 @@ def login_with_password(db: Session, username: str, password: str):
     if not hmac.compare_digest(candidate, expected) or account is None:
         return None
     return account.user_id, create_session(db, account.user_id)
+
+
+def verify_telegram_webapp_data(init_data: str, bot_token: str, *, max_age_seconds: int = 86400) -> int | None:
+    if not init_data or not bot_token:
+        return None
+    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    received_hash = pairs.pop("hash", None)
+    if not received_hash:
+        return None
+    try:
+        auth_date = int(pairs.get("auth_date", ""))
+    except ValueError:
+        return None
+    current_ts = int(datetime.now(UTC).timestamp())
+    if auth_date <= 0 or abs(current_ts - auth_date) > max_age_seconds:
+        return None
+    check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    expected_hash = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_hash, received_hash):
+        return None
+    try:
+        user_data = json.loads(pairs.get("user", ""))
+        telegram_id = int(user_data["id"])
+    except (ValueError, TypeError, KeyError):
+        return None
+    return telegram_id if telegram_id > 0 else None
+
+
+def login_with_telegram_webapp(db: Session, init_data: str, bot_token: str):
+    telegram_id = verify_telegram_webapp_data(init_data, bot_token)
+    if telegram_id is None:
+        return None
+    user_id = db.scalar(
+        select(User.id)
+        .join(LoginCredential, LoginCredential.user_id == User.id)
+        .where(User.telegram_id == telegram_id, User.bot_signed_out.is_(False))
+    )
+    if user_id is None:
+        return None
+    return user_id, create_session(db, user_id)
 
 
 def create_session(db: Session, user_id: int, *, replace_existing: bool = False) -> str:

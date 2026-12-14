@@ -127,7 +127,8 @@ export function bookmarkQuery(
   sort: string,
   page: number,
   recent = false,
-  source?: { key: string; root: boolean },
+  source = "",
+  tagId = "",
 ) {
   const params = new URLSearchParams({
     sort,
@@ -138,9 +139,7 @@ export function bookmarkQuery(
   if (category) params.set("category_id", category);
   if (favorite) params.set("favorite", "true");
   if (recent) params.set("recent", "true");
-  if (source) {
-    params.set("source", source.key);
-    if (source.root) params.set("source_root", "true");
-  }
+  if (source) params.set("source", source);
+  if (tagId) params.set("tag_id", tagId);
   return params.toString();
 }

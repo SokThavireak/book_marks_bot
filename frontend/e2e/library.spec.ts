@@ -145,12 +145,12 @@ with SessionLocal() as db:
     user = service.get_or_create_user(db, ${telegramId})
     ai = service.create_category(db, user.id, "Information Technology / Artificial Intelligence")
     service.create_category(db, user.id, "Information Technology / Design")
-    service.create_bookmark(db, user.id, "https://example.org/same-topic", title="Another source with the same topic", category_id=ai["id"])
+    service.create_bookmark(db, user.id, "https://example.org/same-topic", title="Another source with the same topic", category_id=ai["id"], tags=["reference"])
     service.create_bookmark(db, user.id, "https://www.facebook.com/example", title="Unfiled Facebook post", category_id=None)
     response = bot.dispatch(db, user.id, "capture", "", "https://youtu.be/oU9MgKC4vCg", [])
-    assert "Saved under Entertainment" in response.text
+    assert "New Telegram video" in response.text
     service.create_bookmark(db, user.id, "https://www.tiktok.com/@creator/video/6718335390845095173", title="Public TikTok clip")
-    service.create_bookmark(db, user.id, "https://www.facebook.com/reel/1809163560392876", title="Facebook coding Reel", category_id=ai["id"])
+    service.create_bookmark(db, user.id, "https://www.facebook.com/reel/1809163560392876", title="Facebook coding Reel", category_id=ai["id"], tags=["demo", "tutorial"])
     service.create_bookmark(db, user.id, "https://example.org/reference", title="Plain reference")
 `]);
   await expect(
@@ -231,14 +231,10 @@ with SessionLocal() as db:
   await expect(cover).toBeVisible({timeout: 8000});
   expect(facebookPreviewRequests).toBe(info.project.name === "Desktop" ? 3 : 2);
   if (info.project.name === "Mobile") await page.getByRole("button", { name: "Open navigation" }).click();
-  const folders = page.getByRole("navigation", { name: "Source folders" });
-  await expect(folders.getByRole("button", { name: "Information Technology", exact: true })).toHaveCount(0);
-  await folders.getByRole("button", { name: "Facebook", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Facebook", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Unfiled Facebook post" })).toBeVisible();
-  await expect(facebookCard).toHaveCount(0);
+  const folders = page.getByRole("navigation", { name: "Topic folders" });
+  await expect(folders.getByRole("button", { name: "Facebook", exact: true })).toHaveCount(0);
+  await folders.getByRole("button", { name: "Information Technology", exact: true }).click();
   const subfolders = page.getByRole("region", { name: "Subfolders" });
-  await subfolders.getByRole("button", { name: "Information Technology", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Information Technology", exact: true })).toBeVisible();
   await expect(facebookCard).toHaveCount(0);
   await subfolders.getByRole("button", { name: "Artificial Intelligence", exact: true }).click();
@@ -246,7 +242,17 @@ with SessionLocal() as db:
   await expect(facebookCard.getByText("Facebook", { exact: true })).toBeVisible();
   await expect(facebookCard.getByText("Artificial Intelligence", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Plain reference" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Another source with the same topic" })).toHaveCount(0);
+  const crossSource = page.getByRole("heading", { name: "Another source with the same topic" });
+  await expect(crossSource).toBeVisible();
+  await facebookCard.getByRole("button", { name: "#tutorial" }).click();
+  await expect(crossSource).toHaveCount(0);
+  await expect(facebookCard).toBeVisible();
+  await page.getByLabel("Filter by platform").selectOption({label: "Facebook"});
+  await page.getByLabel("Filter by tag").selectOption({label: "reference"});
+  await expect(facebookCard).toHaveCount(0);
+  await expect(crossSource).toHaveCount(0);
+  await page.getByLabel("Filter by platform").selectOption("");
+  await expect(crossSource).toBeVisible();
   await page.getByRole("navigation", { name: "Folder path" })
     .getByRole("button", { name: "Information Technology", exact: true }).click();
   await expect(subfolders.getByRole("button", { name: "Artificial Intelligence", exact: true })).toBeVisible();

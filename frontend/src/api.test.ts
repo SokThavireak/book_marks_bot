@@ -17,6 +17,14 @@ it("omits inactive filters", () =>
   expect(bookmarkQuery(" ", "", false, "title", 1)).toBe(
     "sort=title&page=1&page_size=12",
   ));
+it("combines topics, platforms and exact tags across pages", () => {
+  const params = new URLSearchParams(bookmarkQuery("", "12", false, "newest", 2, false, "youtube.com", "4"));
+  expect(params.get("category_id")).toBe("12");
+  expect(params.get("source")).toBe("youtube.com");
+  expect(params.get("tag_id")).toBe("4");
+  expect(params.get("page")).toBe("2");
+  expect(params.has("source_root")).toBe(false);
+});
 it("trims tags and drops blank or repeated values", () =>
   expect(parseTags(" web, , web, reading ")).toEqual(["web", "reading"]));
 

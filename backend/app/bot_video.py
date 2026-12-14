@@ -22,11 +22,6 @@ TOPICS = {
     "Artificial Intelligence": "Information Technology / Artificial Intelligence",
     "Technology": "Information Technology / Technology",
 }
-CODE_TERMS = re.compile(
-    r"\b(?:coding|programming|javascript|typescript|python|html|css|reactjs|sql|debugging|"
-    r"source code|code editor|visual studio code|web development)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -40,10 +35,9 @@ class Job:
 
 
 def topic(text):
-    if CODE_TERMS.search(text):
-        return CODING
     ranked = rank_categories("", text)
-    if ranked and ranked[0][0] != "Social Media":
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    if ranked and ranked[0][1] >= 3 and ranked[0][1] - runner_up >= 3:
         label = ranked[0][0]
         return TOPICS.get(label, label)
     return "Videos / Other"
@@ -190,21 +184,22 @@ async def send_review(job, message, attachment, session_factory):
         review = active_review(db, job)
     reason = ""
     if review["state"] == "draft" or attachment:
+        if page is None:
+            page = await asyncio.to_thread(fetch_metadata, job.url)
+        page_evidence = " ".join(
+            (page.title, page.description, page.headings, re.sub(r"https?://\S+", "", job.caption))
+        )
         try:
             summary = await analyze(job, attachment)
             basis = "Video content"
-            evidence = summary
+            evidence = f"{summary} {page_evidence}".strip()
         except (video_reader.VideoUnavailable, TelegramError) as exc:
             reason = (
                 str(exc)
                 if isinstance(exc, video_reader.VideoUnavailable)
                 else "Telegram could not download the attachment."
             )
-            if page is None:
-                page = await asyncio.to_thread(fetch_metadata, job.url)
-            evidence = " ".join(
-                (page.title, page.description, page.headings, re.sub(r"https?://\S+", "", job.caption))
-            )
+            evidence = page_evidence
             summary = None
             basis = "Page text or message caption" if evidence.strip() else "No readable topic evidence"
         with session_factory() as db:

@@ -15,7 +15,7 @@ from .bookmark_sources import (
 from .bookmark_titles import bookmark_title, has_placeholder_title
 from .categorization import RULES, classify, rank_categories
 from .models import Bookmark, Category, Tag, User, VideoReview
-from .page_metadata import fetch_metadata
+from .page_metadata import EMPTY_PAGE, PageMetadata, fetch_metadata
 from .url_parser import (
     extract_urls,  # noqa: F401 -- shared bot-facing interface
     normalize_url,
@@ -142,7 +142,7 @@ def suggest_categories(db, uid, url, context=""):
 
 def categorize_capture(categories, url, context, page):
     by_name = {category["name"]: category for category in categories}
-    custom = [category["name"] for category in categories if category["user_id"] is not None]
+    custom = [c["name"] for c in categories if c["user_id"] is not None and not c["site_key"]]
     ranked = [
         (by_name[name], score)
         for name, score in rank_categories(url, context, page, custom)
@@ -305,11 +305,12 @@ def _source_folder(db, uid, source, eligible):
             return None
 
     named = db.scalar(owned.where(Category.name_key == source.name.casefold()))
-    if named and named.site_key is not None:
+    if named:
+        # A user-created topic may share a platform's name. Keep it a topic.
         return None
     try:
         with db.begin_nested():
-            folder = named or Category(
+            folder = Category(
                 user_id=uid,
                 name=source.name,
                 name_key=source.name.casefold(),
@@ -330,15 +331,7 @@ def _file_bookmarks_by_source(db, uid, source):
         Bookmark.domain.in_(source.domains),
         Bookmark.category_chosen.is_(False),
     )
-    folder = _source_folder(db, uid, source, eligible)
-    # Clip collections derive their membership from the URL and coexist with
-    # each bookmark's independently chosen or pre-existing topic.
-    if folder and source.key not in VIDEO_FOLDERS:
-        db.execute(
-            update(Bookmark)
-            .where(*eligible, or_(Bookmark.category_id.is_(None), Bookmark.category_id != folder.id))
-            .values(category_id=folder.id)
-        )
+    _source_folder(db, uid, source, eligible)
 
 
 def create_bookmark(
@@ -353,6 +346,8 @@ def create_bookmark(
 ):
     normalized, domain = _url(url)
     query = select(Bookmark).where(Bookmark.user_id == uid, Bookmark.normalized_url == normalized)
+    page = EMPTY_PAGE
+    supplied_title = fields.get("title") or ""
     if read_page_title and not (fields.get("title") or "").strip():
         existing = db.scalar(query)
         if existing:
@@ -362,6 +357,12 @@ def create_bookmark(
         fields["title"] = bookmark_title(normalized, page)
         if page.description and not (fields.get("description") or "").strip():
             fields["description"] = page.description
+    if read_page_title and "category_id" not in fields:
+        signals = PageMetadata(
+            supplied_title or page.title, fields.get("description") or "", page.headings
+        )
+        fields["category_id"], _ = categorize_capture(list_categories(db, uid), normalized, "", signals)
+        automatic_category = True
     source = bookmark_source(domain) if automatic_category or "category_id" not in fields else None
     clip = clip_identity(normalized)
     if clip:
@@ -496,25 +497,29 @@ def list_bookmarks(
     recent=False,
     source=None,
     source_root=False,
+    tag_id=None,
 ):
     query = select(Bookmark).where(Bookmark.user_id == uid)
+    if tag_id is not None:
+        query = query.where(Bookmark.tags.any((Tag.id == tag_id) & (Tag.user_id == uid)))
     if source:
         query = query.where(Bookmark.domain.in_(library_source_domains(source)))
     if recent:
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=7)
         query = query.where(Bookmark.created_at >= cutoff)
     if uncategorized:
-        query = query.where(Bookmark.category_id.is_(None))
-    elif category_id is not None and source:
-        query = query.where(Bookmark.category_id == category_id)
+        query = query.where(_without_topic(uid))
     elif category_id is not None:
         folder = db.scalar(select(Category).where(Category.id == category_id, Category.user_id == uid))
-        if folder and folder.site_key in VIDEO_FOLDERS:
+        if folder and folder.site_key:
             site = bookmark_source(folder.site_key)
+            membership = Bookmark.domain.in_(site.domains)
+            if folder.site_key in VIDEO_FOLDERS:
+                membership &= Bookmark.clip_identity.is_not(None)
             query = query.where(
                 or_(
                     Bookmark.category_id == category_id,
-                    Bookmark.domain.in_(site.domains) & Bookmark.clip_identity.is_not(None),
+                    membership,
                 )
             )
         else:
@@ -552,18 +557,25 @@ def list_bookmarks(
     return [_bookmark_dict(row) for row in rows], total
 
 
+def _without_topic(uid):
+    platforms = select(Category.id).where(Category.user_id == uid, Category.site_key.is_not(None))
+    return or_(Bookmark.category_id.is_(None), Bookmark.category_id.in_(platforms))
+
+
 def stats(db, uid):
     count = func.count
     total, favorites, uncategorized = db.execute(
         select(
             count(),
             count().filter(Bookmark.is_favorite.is_(True)),
-            count().filter(Bookmark.category_id.is_(None)),
+            count().filter(_without_topic(uid)),
         )
         .select_from(Bookmark)
         .where(Bookmark.user_id == uid)
     ).one()
-    categories = db.scalar(select(count()).select_from(Category).where(_visible(uid)))
+    categories = db.scalar(
+        select(count()).select_from(Category).where(_visible(uid), Category.site_key.is_(None))
+    )
     return {
         "total": total,
         "favorites": favorites,

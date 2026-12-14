@@ -15,6 +15,10 @@ class Token(Input):
     token: str = Field(min_length=1, max_length=128)
 
 
+class TelegramAuth(Input):
+    init_data: str = Field(min_length=1, max_length=4096)
+
+
 class PasswordLogin(Input):
     username: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-zA-Z0-9_]{3,32}$")]
     password: str = Field(min_length=1, max_length=128)

@@ -76,7 +76,9 @@ def test_telegram_web_session_uses_a_partitioned_cookie(store):
     response = client.post("/api/v1/auth/login", json=credentials, headers=headers)
     assert response.status_code == 200
     cookie = response.headers["set-cookie"].lower()
-    assert all(attribute in cookie for attribute in ("partitioned", "samesite=none", "secure", "httponly"))
+    assert all(
+        attribute in cookie for attribute in ("partitioned", "samesite=none", "secure", "httponly")
+    )
     assert client.get("/api/v1/auth/me", headers=headers).json()["username"] == "reader100"
     assert client.get("/api/v1/auth/me").status_code == 401
     headers["X-CSRF-Token"] = response.json()["csrf_token"]
@@ -194,12 +196,48 @@ def test_dashboard_saves_create_website_category_on_sixth_link(store):
         saved = client.post(path, json={"url": f"https://example.org/article/{i}"})
         assert saved.status_code == 201 and saved.json()["category_id"] is None
     saved = client.post(path, json={"url": "https://www.example.org/article/5"})
-    folder_id = saved.json()["category_id"]
-    assert folder_id
+    assert saved.json()["category_id"] is None
+    folder_id = next(
+        c["id"] for c in client.get("/api/v1/categories").json() if c["site_key"] == "example.org"
+    )
     assert client.get(path, params={"category_id": folder_id}).json()["total"] == 6
     assert client.delete(f"/api/v1/categories/{folder_id}").status_code == 204
     next_save = client.post(path, json={"url": "https://example.org/article/6"})
     assert next_save.status_code == 201 and next_save.json()["category_id"] is None
+
+
+def test_exact_tag_combines_with_topic_and_platform(store):
+    owner, other = login(store, 10), login(store, 20)
+    topic = owner.post("/api/v1/categories", json={"name": "Languages"}).json()
+    path = "/api/v1/bookmarks"
+    for host, tags in [
+        ("youtube.com", ["lesson", "python"]),
+        ("github.com", ["lesson"]),
+        ("youtu.be", ["lesson plan"]),
+    ]:
+        item = owner.post(
+            path, json={"url": f"https://{host}/a", "tags": tags, "category_id": topic["id"]}
+        )
+        assert item.status_code == 201
+    tag = next(t["id"] for t in owner.get("/api/v1/tags").json() if t["name"] == "lesson")
+    other.post(path, json={"url": "https://youtube.com/private", "tags": ["lesson"]}).raise_for_status()
+    assert owner.get(path, params={"tag_id": tag}).json()["total"] == 2
+    combined = owner.get(
+        path, params={"tag_id": tag, "source": "youtube.com", "category_id": topic["id"]}
+    ).json()
+    assert [item["url"] for item in combined["items"]] == ["https://youtube.com/a"]
+    assert other.get(path, params={"tag_id": tag}).json()["total"] == 0
+
+
+def test_dashboard_auto_respects_topic_and_manual_selection(store):
+    owner = login(store, 91)
+    path = "/api/v1/bookmarks"
+    data = {"url": "https://youtu.be/abcdef", "title": "Python programming tutorial"}
+    saved = owner.post(path, json=data).json()
+    categories = owner.get("/api/v1/categories").json()
+    assert saved["category_id"] == next(c["id"] for c in categories if c["name"] == "Programming")
+    data.update(url="https://youtu.be/another", category_id=None)
+    assert owner.post(path, json=data).json()["category_id"] is None
 
 
 def test_dashboard_save_uses_page_title_when_no_title_was_entered(store, monkeypatch):
@@ -396,3 +434,47 @@ def test_password_setup_requires_owner_link_and_legacy_session_cannot_bypass(sto
         client.cookies.clear()
         client.cookies.set("bookmark_session", legacy_session)
         assert client.get("/api/v1/bookmarks").status_code == 401
+
+
+def test_telegram_webapp_auto_login(store, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+
+    bot_token = "123456:test-bot-token"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
+
+    def sign_init_data(telegram_id: int) -> str:
+        pairs = {
+            "auth_date": str(int(time.time())),
+            "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
+            "user": json.dumps({"id": telegram_id, "first_name": "Reader"}),
+        }
+        check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+        pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return urlencode(pairs)
+
+    with store() as db:
+        user = service.get_or_create_user(db, 888)
+        uid = user.id
+        token = auth.issue_token(db, uid)
+        assert auth.set_up_password(db, token, "reader888", PASSWORD)
+
+    with TestClient(app) as client:
+        # Invalid signature is rejected
+        assert client.post("/api/v1/auth/telegram", json={"init_data": "auth_date=1&hash=bad"}).status_code == 401
+        # Valid Telegram WebApp initData signs in and sets a working session cookie
+        signed = sign_init_data(888)
+        response = client.post("/api/v1/auth/telegram", json={"init_data": signed})
+        assert response.status_code == 200
+        assert response.json()["username"] == "reader888"
+        assert client.get("/api/v1/bookmarks").status_code == 200
+
+        # Signing out of the bot blocks Mini App auto-login
+        with store() as db:
+            auth.sign_out_account(db, uid)
+        client.cookies.clear()
+        assert client.post("/api/v1/auth/telegram", json={"init_data": signed}).status_code == 401
