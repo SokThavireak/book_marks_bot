@@ -66,6 +66,7 @@ def deliver(
     context=None,
     video=None,
     reply_to=None,
+    reply_markup=None,
 ):
     message = SimpleNamespace(
         text=None if caption else text,
@@ -75,6 +76,7 @@ def deliver(
         reply_text=AsyncMock(return_value=SimpleNamespace(message_id=55)),
         video=video,
         reply_to_message=reply_to,
+        reply_markup=reply_markup,
     )
     query = (
         None
@@ -166,11 +168,15 @@ def test_library_browses_folders_one_level_at_a_time(worker):
     )
     root_prompt = deliver(callback=buttons(root)["Create folder"]).await_args
     assert root_prompt.args[0] == bot.bot_library.FOLDER_PROMPT
-    prompt = deliver(callback=buttons(parent)["Create folder"]).await_args
+    prompt = deliver(callback=buttons(parent)["New subfolder"]).await_args
     assert isinstance(prompt.kwargs["reply_markup"], ForceReply)
     reply_to = SimpleNamespace(text=prompt.args[0], from_user=SimpleNamespace(id=405))
     assert "Created folder IT / Tutorials." in deliver("Tutorials", reply_to=reply_to).await_args.args[0]
-    assert "📁 Tutorials" in buttons(deliver(callback=buttons(topics)["📁 IT"]))
+    refreshed = deliver(callback=buttons(topics)["📁 IT"])
+    assert "📁 Tutorials" in buttons(refreshed)
+    child = deliver(callback=buttons(refreshed)["📁 Tutorials"])
+    nested = deliver(callback=buttons(child)["New subfolder"]).await_args
+    assert nested.args[0].endswith("IT / Tutorials")
 
 
 def test_all_bookmarks_includes_older_links_on_later_pages(worker):
@@ -937,6 +943,41 @@ def test_bot_add_create_and_filter_tags(worker):
     )
     toggled = deliver(callback=backend_cb).await_args
     assert "#Python" in toggled.args[0] and "#Beginner" in toggled.args[0] and "#Backend" in toggled.args[0]
+
+
+def test_tag_shortcuts_preserve_folder_buttons_and_manual_history(worker, monkeypatch):
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        other = service.get_or_create_user(db, 202).id
+        service.create_bookmark(db, uid, "https://example.org/old", tags=["Python", "Study"])
+        service.create_bookmark(db, other, "https://example.org/private", tags=["Private"])
+        service.create_tag(db, uid, "Backend")
+    title = "Python coding tutorial for backend beginners"
+    monkeypatch.setattr(bot, "fetch_metadata", lambda _: bot.PageMetadata(title))
+    saved = deliver("https://example.org/lesson").await_args
+
+    def shortcuts(reply):
+        return [
+            b for row in reply.kwargs["reply_markup"].inline_keyboard for b in row
+            if (b.callback_data or "").startswith(("tagon:", "tagoff:"))
+        ]
+
+    choices = shortcuts(saved)
+    assert len(choices) == 5
+    assert choices[-1].text == "🕘 Last used: #Study"
+    assert all("Private" not in b.text for b in choices)
+    action = choices[-1].callback_data
+    assert "unavailable" in deliver(user=202, callback=action).await_args.args[0]
+    added = deliver(saved.args[0], callback=action, reply_markup=saved.kwargs["reply_markup"]).await_args
+    assert "#Study" in added.args[0] and "#Python" in added.args[0]
+    assert any(
+        b.text == "Choose folder" for row in added.kwargs["reply_markup"].inline_keyboard for b in row
+    )
+    remove = shortcuts(added)[-1]
+    assert remove.text == "✅ 🕘 Last used: #Study"
+    removed = deliver(added.args[0], callback=remove.callback_data, reply_markup=added.kwargs["reply_markup"])
+    assert "#Study" not in removed.await_args.args[0]
+    assert "#Python" in removed.await_args.args[0]
 
 
 def test_youtube_7step_analysis_summary_tags_and_folder_approval(worker, monkeypatch):

@@ -40,6 +40,7 @@ from app import (
     bot_folders,
     bot_i18n,
     bot_library,
+    bot_tags,
     bot_video,
     service,
     smart_folders,
@@ -132,16 +133,18 @@ def recommendation_response(db, uid, item, recs, *, index=0, status="✅ Link sa
         lines.append(f"Suggested folder: {top['category']['name']}")
         lines.append(top["reason"])
     lines.append("Tap a folder to file this bookmark, or leave it unsorted.")
-    rows.extend([folder_actions(item["id"]), tag_actions(item["id"])])
+    rows.append(folder_actions(item["id"]))
+    rows.extend(bot_tags.shortcuts(db, uid, item, yt_summary))
+    rows.append(tag_actions(item["id"]))
     skip = button("Skip topic filing", f"recskip:{item['id']}:{recs[0]['category']['id']}") if recs else None
     rows.append([skip, dashboard_button()] if skip else [dashboard_button()])
     return Response("\n".join(lines), rows)
 
 
-def filed_bookmark(item, name, lang="en"):
+def filed_bookmark(db, uid, item, name, lang="en"):
     return Response(
         bot_i18n.t(lang, "saved_under", name=name, title=item["title"][:120]),
-        [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]],
+        [folder_actions(item["id"]), *bot_tags.shortcuts(db, uid, item), tag_actions(item["id"]), [dashboard_button()]],
     )
 
 
@@ -157,12 +160,15 @@ def bookmark_tag_prompt(item_id, error=""):
 
 def tag_picker_response(db, uid, item_id, offset=0, *, item=None):
     item = item if item is not None else service.get_bookmark(db, uid, item_id)
-    tags = service.list_tags(db, uid)
+    choices, remaining, recent = bot_tags.ranked_tags(db, uid, item)
+    tags = choices + remaining
     attached = {t["id"] for t in item["tags"]}
-    rows = [
-        [button(f"{'✅ ' if t['id'] in attached else ''}#{t['name']}", f"tagtoggle:{item_id}:{t['id']}")]
-        for t in tags[offset : offset + 8]
-    ]
+    rows = []
+    for tag in tags[offset : offset + 8]:
+        label = "✅ " if tag.id in attached else ""
+        if tag == recent:
+            label += "🕘 Last used: "
+        rows.append([button(f"{label}#{tag.name}", f"tagtoggle:{item_id}:{tag.id}")])
     nav = []
     if offset:
         nav.append(button("Previous", f"tagpick:{item_id}:{max(0, offset - 8)}"))
@@ -356,6 +362,7 @@ def capture_regular(db, uid, text, candidates, invalid):
             item_text += "\nTags: " + ", ".join(f"#{t['name']}" for t in item["tags"])
         actions = [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
         if category_name:
+            actions[1:1] = bot_tags.shortcuts(db, uid, item)
             status = (
                 f"✅ Saved under {category_name}."
                 if created
@@ -378,6 +385,7 @@ def capture_regular(db, uid, text, candidates, invalid):
         rows = bot_folders.choice_rows(
             suggestions, bot_folders.last_folder(db, uid), lambda cid: f"set:{item['id']}:{cid}"
         ) if created else []
+        actions[1:1] = bot_tags.shortcuts(db, uid, item)
         rows.extend(actions)
         status = "✅ Link saved!" if created else "This link is already in your bookmarks."
         prompt = (
@@ -530,7 +538,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         service.record_folder_feedback(
             db, uid, action="accepted", bookmark_id=item_id, suggested_category_id=cid, chosen_category_id=cid
         )
-        return filed_bookmark(item, category["name"], lang)
+        return filed_bookmark(db, uid, item, category["name"], lang)
     if match := re.fullmatch(r"recnext:([1-9][0-9]{0,17}):([0-9]{1,2}):([1-9][0-9]{0,17})", action):
         item_id, next_index, rejected_cid = int(match[1]), int(match[2]), int(match[3])
         service.record_folder_feedback(
@@ -624,19 +632,18 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         return Response(f"Tag #{tag['name']} ({total})\n\n{listing}", rows)
     if match := re.fullmatch(r"tagpick:([1-9][0-9]{0,17}):([0-9]{1,9})", action):
         return tag_picker_response(db, uid, int(match[1]), int(match[2]))
+    if match := re.fullmatch(r"tag(on|off):([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
+        item = service.select_bookmark_tag(db, uid, int(match[2]), int(match[3]), match[1] == "on")
+        names = ", ".join(f"#{tag['name']}" for tag in item["tags"]) or "None"
+        line = f"Tags: {names}"
+        pattern = r"(?m)^(?:Auto tags|Tags): .*"
+        updated = re.sub(pattern, lambda _: line, text, count=1) if re.search(pattern, text) else f"{text}\n{line}"
+        return Response(updated, bot_tags.shortcuts(db, uid, item))
     if match := re.fullmatch(r"tagtoggle:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
         item_id, tid = int(match[1]), int(match[2])
         item = service.get_bookmark(db, uid, item_id)
-        tags = service.list_tags(db, uid)
-        target = next((t for t in tags if t["id"] == tid), None)
-        if target is None:
-            return Response("That tag is unavailable.")
-        current_names = [t["name"] for t in item["tags"]]
-        if any(t["id"] == tid for t in item["tags"]):
-            updated = [t["name"] for t in item["tags"] if t["id"] != tid]
-        else:
-            updated = current_names + [target["name"]]
-        updated_item = service.update_bookmark(db, uid, item_id, tags=updated)
+        selected = all(t["id"] != tid for t in item["tags"])
+        updated_item = service.select_bookmark_tag(db, uid, item_id, tid, selected)
         return tag_picker_response(db, uid, item_id, item=updated_item)
     if match := re.fullmatch(r"(tagnew|bookmark-tag-reply):([1-9][0-9]{0,17})", action):
         command, item_id = match.groups()
@@ -672,7 +679,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             if error.status_code != 409:
                 raise
             return bookmark_folder_prompt(item_id, "That folder name is already in use. Try another name.")
-        return filed_bookmark(item, name)
+        return filed_bookmark(db, uid, item, name)
     if action == "search":
         if not argument:
             return Response("What would you like to find? Try /search design.")
@@ -696,7 +703,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
                 return Response("This category is unavailable.")
             item = service.update_bookmark(db, uid, int(item_id), category_id=cid)
             name = category["name"] if category else "Uncategorized"
-            return filed_bookmark(item, name, lang)
+            return filed_bookmark(db, uid, item, name, lang)
         if command == "batch":
             recs = service.recommend_for_bookmark(db, uid, item["id"], limit=5)["recommendations"]
             rows = bot_folders.choice_rows(
@@ -791,6 +798,19 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = await asyncio.to_thread(process, sender, action, argument, text, hidden_urls)
     except service.ServiceError:
         result = Response("That bookmark or category is unavailable. Use /bookmarks to refresh.")
+    if query and action.startswith(("tagon:", "tagoff:")):
+        previous = getattr(message, "reply_markup", None)
+        if previous and result.rows is not None:
+            rows = []
+            replaced = False
+            for row in previous.inline_keyboard:
+                if (row[0].callback_data or "").startswith(("tagon:", "tagoff:")):
+                    if not replaced:
+                        rows.extend(result.rows)
+                        replaced = True
+                else:
+                    rows.append(row)
+            result.rows = rows
     markup = InlineKeyboardMarkup(result.rows) if result.rows else None
     if result.force_reply:
         markup = ForceReply(input_field_placeholder="Folder name")
@@ -798,7 +818,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "vr:", "library:", "lang:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
+        ("set:", "pick:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
     ):
         try:
             await query.edit_message_text(result.text, **options)

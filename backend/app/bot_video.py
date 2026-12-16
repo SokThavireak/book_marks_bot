@@ -12,6 +12,7 @@ from telegram.error import TelegramError
 from . import (
     bot_folders,
     bot_library,
+    bot_tags,
     service,
     smart_folders,
     video_reader,
@@ -79,6 +80,8 @@ def proposal(db, uid, review, *, summary_limit=2300, evidence=""):
         lambda cid: f"vr:accept:{token}:{cid}",
         primary=review["category_name"],
     ))
+    rows.extend(bot_tags.shortcuts(db, uid, item, evidence or review["summary"] or ""))
+    rows.append([InlineKeyboardButton("🏷 Add tag", callback_data=f"tagpick:{item['id']}:0")])
     return text, rows
 
 

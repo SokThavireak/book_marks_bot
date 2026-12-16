@@ -58,6 +58,9 @@ class TagCreate(Input):
 
 class CategoryPatch(Input):
     name: Name | None = None
+    parent_name: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+    keywords: str | None = Field(default=None, max_length=500)
     color: str | None = Field(default=None, pattern=r"^#[a-fA-F0-9]{6}$")
     icon: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9-]{0,39}$")
 

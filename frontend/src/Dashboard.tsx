@@ -103,6 +103,8 @@ export function Dashboard({
     [deleting, setDeleting] = useState<Bookmark | null>(null),
     [settings, setSettings] = useState(false),
     [addingCategory, setAddingCategory] = useState(false),
+    [movingFolder, setMovingFolder] = useState<Category | null>(null),
+    [parentPath, setParentPath] = useState(""),
     [categoryName, setCategoryName] = useState(""),
     [categoryDesc, setCategoryDesc] = useState(""),
     [categoryKeywords, setCategoryKeywords] = useState(""),
@@ -268,9 +270,15 @@ export function Dashboard({
     setPreviewId(null);
     setPage(1);
   }
-  function newCategory() {
+  function newCategory(move: Category | null = null) {
     setCategoryError("");
-    setCategoryName("");
+    setMovingFolder(move);
+    setCategoryName(move ? categoryPath(move.name).at(-1)! : "");
+    setParentPath(move
+      ? categoryPath(move.name).slice(0, -1).join(" / ")
+      : currentFolder?.path.join(" / ") ?? "");
+    setCategoryDesc("");
+    setCategoryKeywords("");
     setAddingCategory(true);
   }
   async function mutate(action: () => Promise<unknown>, message: string) {
@@ -323,7 +331,7 @@ export function Dashboard({
             <button
               className="icon"
               aria-label="Create category"
-              onClick={newCategory}
+              onClick={() => newCategory()}
             >
               <Plus size={16} />
             </button>
@@ -475,7 +483,21 @@ export function Dashboard({
               </>
             )}
           </div>
-          <h1>{heading}</h1>
+          <div className="folderHeading">
+            <h1>{heading}</h1>
+            {currentFolder && (
+              <div className="folderControls">
+                <button type="button" onClick={() => newCategory()}>
+                  <FolderPlus size={16} /> {tr(lang, "newSubfolder")}
+                </button>
+                {topic && topic.user_id !== null && (
+                  <button type="button" onClick={() => newCategory(topic)}>
+                    {tr(lang, "moveFolder")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <div className="metrics">
             {metrics.map(({ label, key, icon: Icon, color }) => (
               <div className={"metric " + color} key={key}>
@@ -720,37 +742,55 @@ export function Dashboard({
         </Dialog>
       )}
       {addingCategory && (
-        <Dialog title="Create category" close={() => setAddingCategory(false)}>
+        <Dialog title={movingFolder ? tr(lang, "moveFolder") : parentPath ? tr(lang, "newSubfolder") : "Create category"} close={() => setAddingCategory(false)}>
           <form
             className="stack"
             onSubmit={async (e) => {
               e.preventDefault();
               try {
-                await api("/categories", "POST", {
-                  name: categoryName.trim(),
-                  ...(categoryDesc.trim() ? { description: categoryDesc.trim() } : {}),
-                  ...(categoryKeywords.trim() ? { keywords: categoryKeywords.trim() } : {}),
-                });
+                const saved = movingFolder
+                  ? await api<Category>(`/categories/${movingFolder.id}`, "PATCH", { parent_name: parentPath })
+                  : await api<Category>("/categories", "POST", {
+                      name: categoryName.trim(),
+                      parent_name: parentPath,
+                      ...(categoryDesc.trim() ? { description: categoryDesc.trim() } : {}),
+                      ...(categoryKeywords.trim() ? { keywords: categoryKeywords.trim() } : {}),
+                    });
                 setAddingCategory(false);
-                setCategoryDesc("");
-                setCategoryKeywords("");
-                reload("Category created");
+                if (movingFolder) openFolder(folderKey(categoryPath(saved.name)));
+                reload(movingFolder ? tr(lang, "folderMoved") : "Category created");
               } catch (e) {
                 setCategoryError((e as Error).message);
               }
             }}
           >
             <label>
-              Category name
+              {tr(lang, "parentFolder")}
+              <select value={parentPath} onChange={(e) => setParentPath(e.target.value)}>
+                <option value="">{tr(lang, "topLevel")}</option>
+                {Array.from(folders.index.values()).map((node) => {
+                  const path = node.path.join(" / ");
+                  if (movingFolder) {
+                    const key = folderKey(categoryPath(movingFolder.name));
+                    if (node.key === key || node.key.startsWith(key + " / ")) return null;
+                  }
+                  return <option key={node.key} value={path}>{path}</option>;
+                })}
+              </select>
+            </label>
+            <label>
+              {tr(lang, "folderName")}
               <input
                 required
-                autoFocus
+                autoFocus={!movingFolder}
+                readOnly={!!movingFolder}
                 maxLength={80}
-                placeholder="Parent / Subfolder"
+                placeholder={parentPath ? "AI" : "Information Technology"}
                 value={categoryName}
                 onChange={(e) => setCategoryName(e.target.value)}
               />
             </label>
+            {!movingFolder && <>
             <label>
               Description (optional)
               <textarea
@@ -770,6 +810,7 @@ export function Dashboard({
                 onChange={(e) => setCategoryKeywords(e.target.value)}
               />
             </label>
+            </>}
             {categoryError && (
               <p role="alert" className="error">
                 {categoryError}
@@ -778,7 +819,7 @@ export function Dashboard({
             <div className="actions">
               <button className="primary">
                 <FolderPlus size={16} />
-                Create category
+                {movingFolder ? tr(lang, "moveFolder") : tr(lang, "create")}
               </button>
             </div>
           </form>

@@ -365,12 +365,18 @@ def _refresh_auto_keywords(row):
     row.auto_keywords = ", ".join(extracted) if extracted else None
 
 
+def _folder_path(name, parent=None):
+    parts = [part.strip() for part in name.split("/")]
+    if parent and parent.strip():
+        parts = [part.strip() for part in parent.split("/")] + parts
+    path = " / ".join(parts)
+    if not all(parts) or len(path) > 80:
+        raise ServiceError(422, "Use nonempty folder names and a full path of at most 80 characters.")
+    return path
+
+
 def _add_category(db, uid, name, icon, color, *, description=None, keywords=None, parent_name=None):
-    full_name = (
-        f"{parent_name.strip()} / {name.strip()}"
-        if parent_name and parent_name.strip() and "/" not in name
-        else name
-    )
+    full_name = _folder_path(name, parent_name)
     row = Category(
         user_id=uid,
         icon=icon,
@@ -396,14 +402,32 @@ def create_category(
 
 def update_category(db, uid, row_id, **fields):
     row = _require(db, Category, uid, row_id)
-    if "name" in fields:
-        parent = fields.get("parent_name")
-        full_name = (
-            f"{parent.strip()} / {fields['name'].strip()}"
-            if parent and parent.strip() and "/" not in fields["name"]
-            else fields["name"]
-        )
-        _set_category_name(db, uid, row, full_name)
+    if "name" in fields or "parent_name" in fields:
+        name = fields.get("name", row.name.split(" / ")[-1])
+        full_name = _folder_path(name, fields.get("parent_name"))
+        if full_name.casefold().startswith(row.name_key + " / "):
+            raise ServiceError(422, "A folder cannot be moved inside itself.")
+        # Keep folder IDs stable so bookmarks and saved choices follow the whole branch.
+        children = db.scalars(
+            select(Category).where(
+                Category.user_id == uid,
+                Category.site_key.is_(None),
+                Category.name_key.startswith(row.name_key + " / ", autoescape=True),
+            )
+        ).all()
+        depth = len(row.name.split(" / "))
+        changes = [(row, full_name)]
+        for child in children:
+            suffix = child.name.split(" / ")[depth:]
+            changes.append((child, _folder_path(" / ".join(suffix), full_name)))
+        try:
+            with db.no_autoflush:
+                for folder, path in changes:
+                    _set_category_name(db, uid, folder, path)
+                    _refresh_auto_keywords(folder)
+        except ServiceError:
+            db.rollback()
+            raise
     for key in ("color", "icon"):
         if key in fields:
             setattr(row, key, fields[key])
@@ -411,7 +435,7 @@ def update_category(db, uid, row_id, **fields):
         row.description = (fields["description"] or "").strip() or None
     if "keywords" in fields:
         row.keywords = (fields["keywords"] or "").strip() or None
-    if any(k in fields for k in ("name", "description", "keywords", "parent_name")):
+    if "description" in fields or "keywords" in fields:
         _refresh_auto_keywords(row)
     _commit(db, "Category name already exists.")
     return _category_dict(row)
@@ -470,6 +494,24 @@ def create_tag(db, uid, name):
 def delete_tag(db, uid, row_id):
     db.delete(_require(db, Tag, uid, row_id))
     db.commit()
+
+
+def select_bookmark_tag(db, uid, item_id, tag_id, selected):
+    row = db.scalar(
+        select(Bookmark).where(Bookmark.user_id == uid, Bookmark.id == item_id).with_for_update()
+    )
+    if row is None:
+        raise ServiceError(404, "Bookmark not found.")
+    tag = _require(db, Tag, uid, tag_id)
+    if selected and tag not in row.tags:
+        if len(row.tags) >= 32:
+            raise ServiceError(422, "A bookmark can have up to 32 tags.")
+        row.tags.append(tag)
+        tag.last_used_at = utcnow()
+    elif not selected and tag in row.tags:
+        row.tags.remove(tag)
+    db.commit()
+    return _bookmark_dict(row)
     db.expire_all()
 
 

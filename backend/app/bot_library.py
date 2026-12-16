@@ -174,7 +174,8 @@ def folder_view(db, uid, key="root", folder_page=0, bookmark_page=0):
     if key == "root":
         rows.append([Button("Uncategorized", callback_data="library:uncategorized:0")])
         rows.append([Button("All topics", callback_data=_folder_action(TOPICS_KEY))])
-    rows.append([Button("Create folder", callback_data=f"library:new:{key}")])
+    label = "New subfolder" if folder.path and not source_root else "Create folder"
+    rows.append([Button(label, callback_data=f"library:new:{key}")])
     if folder.parent_key:
         rows.append([Button("Back", callback_data=_folder_action(folder.parent_key))])
     else:

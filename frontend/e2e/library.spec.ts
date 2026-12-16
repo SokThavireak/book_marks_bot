@@ -1,6 +1,35 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 
+test("creates and moves a nested topic folder", async ({ page }, info) => {
+  const id = info.project.name === "Mobile" ? 851 : 852;
+  execFileSync(process.env.BOOKMARK_TEST_PYTHON!, ["-c", `
+from app import auth, service
+from app.db import SessionLocal
+with SessionLocal() as db:
+    user = service.get_or_create_user(db, ${id})
+    service.create_category(db, user.id, "Information Technology")
+    assert auth.set_up_password(db, auth.issue_token(db, user.id), "folders${id}", "correct horse battery staple")
+`]);
+  await page.goto("/");
+  await page.getByLabel("Username").fill(`folders${id}`);
+  await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  if (info.project.name === "Mobile") await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "Information Technology", exact: true }).click();
+  await page.getByRole("button", { name: "New subfolder" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Parent folder")).toHaveValue("Information Technology");
+  await dialog.getByLabel("Folder name").fill("AI");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("region", { name: "Subfolders" }).getByRole("button", { name: "AI" }).click();
+  await page.getByRole("button", { name: "Move folder" }).click();
+  await dialog.getByLabel("Parent folder").selectOption({ label: "Top level" });
+  await dialog.getByRole("button", { name: "Move folder" }).click();
+  await expect(page.getByText("Folder moved", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AI", exact: true })).toBeVisible();
+});
+
 test("keeps the Telegram Web dashboard updated while its stats request is slow", async ({ page }, info) => {
   const userId = info.project.name === "Mobile" ? 711 : 712;
   const username = `telegram${userId}`;

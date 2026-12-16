@@ -137,6 +137,28 @@ def test_single_use_and_expiration(store):
     assert client.get("/api/v1/auth/me").status_code == 401
 
 
+def test_move_folder_preserves_nested_bookmarks_and_rejects_cycles(store):
+    client = login(store, 1)
+    path = "/api/v1/categories"
+    parent = client.post(path, json={"name": "Information Technology"}).json()
+    ai = client.post(path, json={"name": "AI"}).json()
+    child = client.post(path, json={"name": "Tools", "parent_name": "AI"}).json()
+    assert child["name"] == "AI / Tools"
+    saved = client.post(
+        "/api/v1/bookmarks",
+        json={"url": "https://example.org/tools", "title": "Tools", "category_id": child["id"]},
+    ).json()
+    target = f"{path}/{ai['id']}"
+    assert client.patch(target, json={"parent_name": child["name"]}).status_code == 422
+    moved = client.patch(target, json={"parent_name": parent["name"]}).json()
+    assert moved["name"] == "Information Technology / AI"
+    names = {c["id"]: c["name"] for c in client.get(path).json()}
+    assert names[child["id"]] == "Information Technology / AI / Tools"
+    items = client.get("/api/v1/bookmarks", params={"category_id": child["id"]}).json()["items"]
+    assert items[0]["id"] == saved["id"]
+    assert client.patch(target, json={"parent_name": ""}).json()["name"] == "AI"
+
+
 def test_private_library_workflow(store):
     owner, other = login(store, 1), login(store, 2)
     owner_id = owner.get("/api/v1/auth/me").json()["id"]

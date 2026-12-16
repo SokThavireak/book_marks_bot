@@ -374,6 +374,30 @@ h2 {
   font-size: 19px;
   letter-spacing: -0.6px;
 }
+.folderHeading,
+.folderControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.folderHeading {
+  justify-content: space-between;
+}
+.folderHeading h1 {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.folderControls button {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.folderControls button:hover {
+  color: var(--primary);
+}
 .metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
