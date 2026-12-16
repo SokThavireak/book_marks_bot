@@ -4,6 +4,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import video_translation
 from .bookmark_sources import (
     VIDEO_FOLDERS,
     bookmark_source,
@@ -361,6 +362,7 @@ def create_bookmark(
         signals = PageMetadata(
             supplied_title or page.title, fields.get("description") or "", page.headings
         )
+        signals, _ = video_translation.video_signals(normalized, signals, "")
         fields["category_id"], _ = categorize_capture(list_categories(db, uid), normalized, "", signals)
         automatic_category = True
     source = bookmark_source(domain) if automatic_category or "category_id" not in fields else None

@@ -307,7 +307,7 @@ def _transcribe(wav, whisper, weights, deadline):
     if whisper and weights:
         prefix = wav.with_name("transcription")
         _run(
-            [whisper, "-m", weights, "-l", "auto", "-f", str(wav), "-otxt", "-of", str(prefix)], deadline
+            [whisper, "-m", weights, "-l", "auto", "--translate", "-f", str(wav), "-otxt", "-of", str(prefix)], deadline
         )
         transcript = prefix.with_suffix(".txt")
         return transcript.read_text(encoding="utf-8-sig") if transcript.is_file() else ""
@@ -416,7 +416,8 @@ def _analyze(path, directory):
             evidence.append("On-screen excerpts: " + " | ".join(captions))
     whisper = os.getenv("VIDEO_WHISPER_CLI") or shutil.which("whisper-cli")
     weights = os.getenv("VIDEO_WHISPER_MODEL")
-    if ((whisper and weights) or os.name == "nt") and re.search(
+    local_speech = (whisper and weights) or os.name == "nt"
+    if local_speech and re.search(
         r"^\s*Stream #\d+:\d+.*?: Audio:", info, re.MULTILINE
     ):
         wav = directory / "audio.wav"
@@ -441,9 +442,14 @@ def _analyze(path, directory):
             ],
             deadline,
         )
-        speech = _representative(_transcribe(wav, whisper, weights, deadline), 75)
+        try:
+            speech = _transcribe(wav, whisper, weights, deadline)
+        except VideoUnavailable:
+            if not evidence:
+                raise
+            speech = ""
         if speech:
-            evidence.append("Speech excerpt: " + speech)
+            evidence.append("Speech excerpt: " + _representative(speech, 75))
     if not evidence:
         raise VideoUnavailable(
             "No readable content was found. Configure local speech transcription or a vision model."

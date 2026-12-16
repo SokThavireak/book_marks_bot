@@ -1,8 +1,9 @@
 """Exercise Telegram handlers with real persistence and mocked Telegram I/O."""
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -354,6 +355,51 @@ def test_video_topic_requires_acceptance(worker, monkeypatch, url):
         item = service.get_bookmark(db, uid, item["id"])
         assert item["category_id"] and "Python coding tutorial" in item["description"]
     assert "unavailable" in deliver(callback=accept).await_args.args[0]
+
+
+def test_translated_video_review_uses_english_for_topic_and_tags(worker, monkeypatch):
+    monkeypatch.setenv("VIDEO_TRANSLATION_MODEL", "local-model")
+    monkeypatch.setattr(bot.bot_video.video_reader, "read_video", lambda _: "Aprende a programar en Python")
+
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.read.return_value = json.dumps({"response": json.dumps({"summary": "Python coding tutorial"})})
+    connect = Mock(return_value=connection)
+    monkeypatch.setattr(bot.video_translation.http.client, "HTTPConnection", connect)
+    response = deliver("https://www.instagram.com/reel/tutorial/")
+    text = response.await_args.args[0]
+    connect.assert_called_once_with("127.0.0.1", 11434, timeout=25)
+    payload = json.loads(connection.request.call_args.args[2])
+    assert json.loads(payload["prompt"]) == {"summary": "Aprende a programar en Python"}
+    assert "English analysis" in text and "Python coding tutorial" in text
+    assert bot.bot_video.CODING in text and "#Python" in text
+    assert response.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Accept folder"
+
+
+def test_youtube_translates_for_analysis_only(worker, monkeypatch):
+    monkeypatch.setenv("VIDEO_TRANSLATION_MODEL", "local-model")
+    title = "Aprende a programar"
+    monkeypatch.setattr(bot, "fetch_metadata", lambda _: bot.PageMetadata(title))
+    monkeypatch.setattr(bot.video_translation, "english", lambda **fields: {"title": "Coding tutorial"})
+    deliver("https://youtu.be/kqtD5dpn9C8")
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        item = service.list_bookmarks(db, uid)[0][0]
+        assert item["title"] == title
+        assert "Coding" in {t["name"] for t in item["tags"]}
+
+
+def test_translation_timeout_preserves_video_review(worker, monkeypatch):
+    monkeypatch.setenv("VIDEO_TRANSLATION_MODEL", "local-model")
+    monkeypatch.setattr(bot.bot_video.video_reader, "read_video", lambda _: "Python coding")
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("unavailable")
+
+    monkeypatch.setattr(bot.video_translation.http.client.HTTPConnection, "request", timeout)
+    text = deliver("https://www.instagram.com/reel/tutorial/").await_args.args[0]
+    assert "translation unavailable" in text and bot.bot_video.CODING in text
 
 
 def test_video_folder_picker_can_create_or_return_to_original_suggestion(worker):

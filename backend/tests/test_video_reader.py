@@ -154,6 +154,18 @@ def test_reads_different_captions_at_start_and_end_of_real_video(tmp_path, monke
     assert "database tutorial" in result
 
 
+def test_local_whisper_detects_language_and_translates_to_english(tmp_path, monkeypatch):
+    wav = tmp_path / "audio.wav"
+
+    def run(args, deadline):
+        assert args[args.index("-l") + 1] == "auto"
+        assert "--translate" in args
+        (tmp_path / "transcription.txt").write_text("Learn programming", encoding="utf8")
+
+    monkeypatch.setattr(video, "_run", run)
+    assert video._transcribe(wav, "whisper-cli", "model.bin", 42) == "Learn programming"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Exercises native Windows speech")
 def test_recognizes_audio_from_a_real_spoken_video(tmp_path, monkeypatch):
     pytest.importorskip("imageio_ffmpeg")

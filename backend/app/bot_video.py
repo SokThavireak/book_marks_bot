@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
-from . import bot_library, service, video_reader, video_review
+from . import bot_library, service, video_reader, video_review, video_translation
 from .bookmark_titles import bookmark_title, has_placeholder_title
 from .categorization import rank_categories, suggest_tags
 from .models import LoginCredential, User
@@ -202,6 +202,16 @@ async def send_review(job, message, attachment, session_factory):
             evidence = page_evidence
             summary = None
             basis = "Page text or message caption" if evidence.strip() else "No readable topic evidence"
+        if evidence.strip() and video_translation.enabled():
+            translated = await asyncio.to_thread(
+                video_translation.english, summary=summary, metadata=page_evidence
+            )
+            if translated:
+                summary = translated.get("summary", summary)
+                evidence = " ".join(translated.values())
+                basis += " (English analysis)"
+            else:
+                basis += " (translation unavailable, using original text)"
         with session_factory() as db:
             active_review(db, job)
             review = video_review.publish_video_review(
