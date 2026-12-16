@@ -36,7 +36,7 @@ from telegram.ext import (
     filters,
 )
 
-from app import bot_i18n, bot_library, bot_video, service, video_review
+from app import bot_i18n, bot_library, bot_video, service, video_review, video_translation
 from app.auth import issue_token, mini_app_url, now, sign_out_account
 from app.bookmark_titles import bookmark_title, has_placeholder_title
 from app.bot_links import (
@@ -248,9 +248,12 @@ def capture_regular(db, uid, text, candidates, invalid):
             saved.append((item, False, []))
             continue
         page = pages[normalized]
-        category_id, suggestions = service.categorize_capture(categories, normalized, context, page)
+        signals, caption = video_translation.video_signals(normalized, page, context)
+        category_id, suggestions = service.categorize_capture(categories, normalized, caption, signals)
         title = bookmark_title(normalized, page, context)
-        auto_tags = suggest_tags(" ".join(filter(None, (title, page.description, page.headings, context))))
+        auto_tags = suggest_tags(
+            " ".join(filter(None, (signals.title or title, signals.description, signals.headings, caption)))
+        )
         fields = {
             "title": title,
             "description": page.description or None,
