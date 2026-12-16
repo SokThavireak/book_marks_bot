@@ -35,7 +35,7 @@ RULES = [
         "brain",
         "#7C3AED",
         "openai.com anthropic.com huggingface.co claude.ai perplexity.ai",
-        "ai llm gpt chatgpt claude gemini copilot mcp rag agent agents aiagent aiagents aiengineer aitools openai anthropic neural machine-learning deep-learning បញ្ញាសិប្បនិម្មិត 人工智能 大模型 机器学习 深度学习 智能体",
+        "ai llm gpt chatgpt claude gemini copilot mcp rag prompt prompts prompting nano-banana midjourney agent agents aiagent aiagents aiengineer aitools openai anthropic neural machine-learning deep-learning បញ្ញាសិប្បនិម្មិត 人工智能 大模型 机器学习 深度学习 智能体 提示词 提示詞",
     ),
     (
         "Technology",
@@ -180,7 +180,7 @@ TAG_RULES = (
     ("JavaScript", ("javascript", "js")),
     ("TypeScript", ("typescript",)),
     ("React", ("react", "reactjs", "nextjs", "jsx")),
-    ("AI", ("ai", "llm", "gpt", "chatgpt", "openai", "anthropic", "aiagents", "aiengineer", "人工智能", "大模型", "បញ្ញាសិប្បនិម្មិត")),
+    ("AI", ("ai", "llm", "gpt", "chatgpt", "openai", "anthropic", "prompt", "prompts", "nano-banana", "aiagents", "aiengineer", "人工智能", "大模型", "提示词", "提示詞", "បញ្ញាសិប្បនិម្មិត")),
     ("Claude", ("claude",)),
     ("MCP", ("mcp",)),
     ("Coding", ("coding", "programming", "webdev", "developer", "សរសេរកូដ", "编程")),

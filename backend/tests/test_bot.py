@@ -937,3 +937,47 @@ def test_bot_add_create_and_filter_tags(worker):
     )
     toggled = deliver(callback=backend_cb).await_args
     assert "#Python" in toggled.args[0] and "#Beginner" in toggled.args[0] and "#Backend" in toggled.args[0]
+
+
+def test_youtube_7step_analysis_summary_tags_and_folder_approval(worker, monkeypatch):
+    from app.youtube_reader import YouTubeAnalysis
+
+    url = "https://www.youtube.com/watch?v=80lTOskNLq8"
+    original_title = "【Nano Banana 教程】全網最全！所有提示詞都打包給你！"
+    monkeypatch.setattr(bot, "fetch_metadata", lambda _: bot.PageMetadata(original_title))
+    monkeypatch.setattr(
+        bot.youtube_reader,
+        "analyze_youtube",
+        lambda u, p, c: YouTubeAnalysis(
+            signals=bot.PageMetadata(
+                f"{original_title} [Nano Banana Tutorial] All AI prompts packaged for you",
+                "AI image generation prompts and tutorial",
+                "Complete prompt guide for Nano Banana AI",
+            ),
+            caption=c,
+            language="zh-TW",
+            summary="Nano Banana Tutorial: Complete guide to AI prompts and visualization effects.",
+        ),
+    )
+
+    reply = deliver(url).await_args
+    text = reply.args[0]
+    assert "Language: zh-TW" in text
+    assert "Summary: Nano Banana Tutorial" in text
+    assert "#AI" in text and "#Tutorial" in text
+    assert "Suggested folder: Artificial Intelligence" in text
+    accept_btn = reply.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert accept_btn.text == "✅ Accept Artificial Intelligence"
+
+    # Before approval, category_id stays None while English summary and tags are saved
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        item = service.list_bookmarks(db, uid)[0][0]
+        assert item["title"] == original_title
+        assert item["category_id"] is None
+        assert "Nano Banana Tutorial" in (item["description"] or "")
+        assert {"AI", "Tutorial"}.issubset({t["name"] for t in item["tags"]})
+
+    # Tapping Accept approves and files under Artificial Intelligence
+    approved = deliver(callback=accept_btn.callback_data).await_args
+    assert "Saved under Artificial Intelligence" in approved.args[0]

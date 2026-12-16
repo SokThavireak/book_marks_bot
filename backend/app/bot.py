@@ -36,8 +36,17 @@ from telegram.ext import (
     filters,
 )
 
-from app import bot_i18n, bot_library, bot_video, service, video_review, video_translation
+from app import (
+    bot_i18n,
+    bot_library,
+    bot_video,
+    service,
+    video_review,
+    video_translation,
+    youtube_reader,
+)
 from app.auth import issue_token, mini_app_url, now, sign_out_account
+from app.bookmark_sources import youtube_video_id
 from app.bookmark_titles import bookmark_title, has_placeholder_title
 from app.bot_links import (
     DASHBOARD_BUTTON,
@@ -233,6 +242,7 @@ def capture_regular(db, uid, text, candidates, invalid):
     categories = service.list_categories(db, uid)
     context = text if len(candidates) == 1 else ""
     saved = []
+    yt_notes = {}
     for normalized, url in candidates.items():
         item = existing.get(normalized)
         if item is not None:
@@ -248,28 +258,40 @@ def capture_regular(db, uid, text, candidates, invalid):
             saved.append((item, False, []))
             continue
         page = pages[normalized]
-        signals, caption = video_translation.video_signals(normalized, page, context)
+        is_youtube = bool(youtube_video_id(urlsplit(normalized)))
+        if is_youtube:
+            yt = youtube_reader.analyze_youtube(normalized, page, context)
+            signals, caption = video_translation.video_signals(normalized, yt.signals, yt.caption)
+            if yt.language or yt.summary:
+                yt_notes[normalized] = (yt.language, yt.summary)
+        else:
+            signals, caption = video_translation.video_signals(normalized, page, context)
         category_id, suggestions = service.categorize_capture(categories, normalized, caption, signals)
         title = bookmark_title(normalized, page, context)
         auto_tags = suggest_tags(
             " ".join(filter(None, (signals.title or title, signals.description, signals.headings, caption)))
         )
+        description = (yt_notes[normalized][1] if normalized in yt_notes and yt_notes[normalized][1] else None) or (
+            page.description or None
+        )
         fields = {
             "title": title,
-            "description": page.description or None,
+            "description": description,
         }
         if auto_tags:
             fields["tags"] = auto_tags
+        # For YouTube videos, ask the user to approve the suggested folder instead of auto-filing.
+        assigned_category_id = None if is_youtube else category_id
         try:
             item, created = service.create_bookmark(
-                db, uid, url, category_id=category_id, automatic_category=True, **fields
+                db, uid, url, category_id=assigned_category_id, automatic_category=True, **fields
             )
         except service.ServiceError as error:
             if error.status_code != 404:
                 raise
             # The user's custom category can be deleted while a capture is in progress.
             item, created = service.create_bookmark(db, uid, url, **fields)
-            suggestions = [category for category in suggestions if category["id"] != category_id]
+            suggestions = [category for category in suggestions if category["id"] != assigned_category_id]
         saved.append((item, created, suggestions if created else []))
 
     if pages:
@@ -283,8 +305,14 @@ def capture_regular(db, uid, text, candidates, invalid):
 
     if len(saved) == 1:
         item, created, suggestions = saved[0]
+        normalized_key = next(iter(candidates))
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
+        yt_lang, yt_summary = yt_notes.get(normalized_key, ("", ""))
+        if yt_lang:
+            item_text += f"\nLanguage: {yt_lang}"
+        if yt_summary:
+            item_text += f"\nSummary: {yt_summary[:350]}"
         if item.get("tags"):
             item_text += "\nTags: " + ", ".join(f"#{t['name']}" for t in item["tags"])
         actions = [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
@@ -295,6 +323,15 @@ def capture_regular(db, uid, text, candidates, invalid):
                 else f"This link is already in your bookmarks under {category_name}."
             )
             return Response(f"{status}\n\n{item_text}", actions)
+        is_youtube = bool(youtube_video_id(urlsplit(normalized_key)))
+        if is_youtube and suggestions:
+            top = suggestions[0]
+            rows = [[button(f"✅ Accept {top['name']}", f"set:{item['id']}:{top['id']}")]]
+            rows.extend([[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions[1:]])
+            rows.extend(actions)
+            status = "✅ Link saved!" if created else "This link is already in your bookmarks."
+            prompt = f"Suggested folder: {top['name']}. Tap Accept to approve or choose another folder."
+            return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
         rows = [[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions]
         rows.extend(actions)
         status = "✅ Link saved!" if created else "This link is already in your bookmarks."

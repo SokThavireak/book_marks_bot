@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .bookmark_sources import clip_identity, is_facebook_video, youtube_video_id
 from .page_metadata import PageMetadata
+from .translate import translate_to_english
 
 
 def enabled():
@@ -66,16 +67,27 @@ def english(**fields):
 
 def video_signals(url, page, caption):
     parts = urlsplit(url)
-    if not enabled() or not (youtube_video_id(parts) or is_facebook_video(parts) or clip_identity(url)):
+    if not (youtube_video_id(parts) or is_facebook_video(parts) or clip_identity(url)):
         return page, caption
     translated = english(
         title=page.title, description=page.description, headings=page.headings, caption=caption
     )
     if not translated:
+        translated = {
+            k: v
+            for k, raw in (
+                ("title", page.title),
+                ("description", page.description),
+                ("headings", page.headings),
+                ("caption", caption),
+            )
+            if (v := translate_to_english(raw))
+        }
+    if not translated:
         return page, caption
     return PageMetadata(
-        translated.get("title", page.title),
-        translated.get("description", page.description),
-        translated.get("headings", page.headings),
+        f"{page.title} {translated['title']}".strip() if "title" in translated else page.title,
+        f"{page.description} {translated['description']}".strip() if "description" in translated else page.description,
+        f"{page.headings} {translated['headings']}".strip() if "headings" in translated else page.headings,
         page.image_url,
-    ), translated.get("caption", caption)
+    ), f"{caption} {translated['caption']}".strip() if "caption" in translated else caption

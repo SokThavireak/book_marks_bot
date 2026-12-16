@@ -14,6 +14,7 @@ from .bookmark_titles import bookmark_title, has_placeholder_title
 from .categorization import rank_categories, suggest_tags
 from .models import LoginCredential, User
 from .page_metadata import fetch_metadata
+from .translate import translate_to_english
 
 CODING = "Information Technology / Coding"
 CREATE_PROMPT = "Reply with the new folder name for this video."
@@ -212,12 +213,14 @@ async def send_review(job, message, attachment, session_factory):
                 basis += " (English analysis)"
             else:
                 basis += " (translation unavailable, using original text)"
+        translated = await asyncio.to_thread(translate_to_english, evidence)
+        analysis_text = f"{evidence} {translated}".strip() if translated else evidence
         with session_factory() as db:
             active_review(db, job)
             review = video_review.publish_video_review(
-                db, job.uid, review["token"], summary=summary, category_name=topic(evidence), basis=basis
+                db, job.uid, review["token"], summary=summary, category_name=topic(analysis_text), basis=basis
             )
-            auto_tags = suggest_tags(evidence)
+            auto_tags = suggest_tags(analysis_text)
             if auto_tags:
                 current = service.get_bookmark(db, job.uid, job.bookmark_id)
                 existing_names = [t["name"] for t in current["tags"]]
