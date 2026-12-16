@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from . import service
 from .bookmark_sources import SOURCES_BY_HOST, clip_identity, is_facebook_video
 from .models import Bookmark, Category, VideoReview
+from .smart_folders import record_decision
 from .url_parser import normalize_url
 
 
@@ -166,6 +167,9 @@ def accept_video_review(db, uid, token, *, category_id=None, folder_name=None):
             else db.get(Category, service._category_id(db, uid, category_id))
         )
         fields = {"category_chosen": True, "category_id": folder.id}
+        record_decision(
+            db, uid, action="accepted", bookmark_id=row.bookmark_id, chosen_category_id=folder.id
+        )
         if row.summary:
             note = f"{row.basis}: {row.summary}" if row.basis else row.summary
             fields["description"] = case(

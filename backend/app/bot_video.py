@@ -9,11 +9,19 @@ from tempfile import TemporaryDirectory
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
-from . import bot_library, service, video_reader, video_review, video_translation
+from . import (
+    bot_folders,
+    bot_library,
+    service,
+    smart_folders,
+    video_reader,
+    video_review,
+    video_translation,
+)
 from .bookmark_titles import bookmark_title, has_placeholder_title
 from .categorization import rank_categories, suggest_tags
 from .models import LoginCredential, User
-from .page_metadata import fetch_metadata
+from .page_metadata import PageMetadata, fetch_metadata
 from .translate import translate_to_english
 
 CODING = "Information Technology / Coding"
@@ -48,7 +56,7 @@ def button(text, op, token, value=0):
     return InlineKeyboardButton(text, callback_data=f"vr:{op}:{token}:{value}")
 
 
-def proposal(review, *, summary_limit=2300):
+def proposal(db, uid, review, *, summary_limit=2300, evidence=""):
     token = review["token"]
     text = f"Suggested folder: {review['category_name']}\nBased on: {review['basis']}"
     if review["summary"]:
@@ -59,6 +67,18 @@ def proposal(review, *, summary_limit=2300):
         [button("Accept folder", "accept", token), button("Change folder", "pick", token)],
         [button("Skip topic filing", "skip", token)],
     ]
+    item = service.get_bookmark(db, uid, review["bookmark_id"])
+    ranked = smart_folders.recommend_folders(
+        db, uid, service.list_categories(db, uid), item["url"], evidence or review["summary"] or "",
+        PageMetadata(item["title"], item["description"] or ""),
+        tuple(tag["name"] for tag in item["tags"]), limit=5,
+    )
+    rows.extend(bot_folders.choice_rows(
+        [rec.category for rec in ranked],
+        bot_folders.last_folder(db, uid),
+        lambda cid: f"vr:accept:{token}:{cid}",
+        primary=review["category_name"],
+    ))
     return text, rows
 
 
@@ -68,7 +88,7 @@ def review_queue(db, uid):
         return "Send another video to review its topic.", []
     if review["state"] == "draft":
         return "A saved video is waiting for its topic. Resend its link if you need to retry.", []
-    text, rows = proposal(review, summary_limit=850)
+    text, rows = proposal(db, uid, review, summary_limit=850)
     return f"Next video\n{review['url'][:500]}\n{text}", rows
 
 
@@ -226,10 +246,17 @@ async def send_review(job, message, attachment, session_factory):
                 existing_names = [t["name"] for t in current["tags"]]
                 existing_keys = {name.casefold() for name in existing_names}
                 merged = existing_names + [t for t in auto_tags if t.casefold() not in existing_keys]
-                service.update_bookmark(db, job.uid, job.bookmark_id, tags=merged[:32])
+                service.update_bookmark(db, job.uid, job.bookmark_id, tags=merged[:32], automatic_tags=True)
     else:
         auto_tags = []
-    text, rows = proposal(review)
+        analysis_text = ""
+
+    # Ranking can involve translation. Keep that work off the Telegram event loop.
+    def build_proposal():
+        with session_factory() as db:
+            return proposal(db, job.uid, review, evidence=analysis_text)
+
+    text, rows = await asyncio.to_thread(build_proposal)
     if auto_tags:
         text += "\nAuto tags: " + ", ".join(f"#{tag}" for tag in auto_tags)
     if reason:

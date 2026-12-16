@@ -38,6 +38,7 @@ import {
   type Profile,
   type Bookmark,
   type Category,
+  type NewFolderSuggestion,
   type SourceGroup,
   type Stats,
 } from "./api";
@@ -103,7 +104,10 @@ export function Dashboard({
     [settings, setSettings] = useState(false),
     [addingCategory, setAddingCategory] = useState(false),
     [categoryName, setCategoryName] = useState(""),
+    [categoryDesc, setCategoryDesc] = useState(""),
+    [categoryKeywords, setCategoryKeywords] = useState(""),
     [categoryError, setCategoryError] = useState(""),
+    [folderSuggestions, setFolderSuggestions] = useState<NewFolderSuggestion[]>([]),
     [addingTag, setAddingTag] = useState(false),
     [tagName, setTagName] = useState(""),
     [tagError, setTagError] = useState("");
@@ -722,8 +726,14 @@ export function Dashboard({
             onSubmit={async (e) => {
               e.preventDefault();
               try {
-                await api("/categories", "POST", { name: categoryName.trim() });
+                await api("/categories", "POST", {
+                  name: categoryName.trim(),
+                  ...(categoryDesc.trim() ? { description: categoryDesc.trim() } : {}),
+                  ...(categoryKeywords.trim() ? { keywords: categoryKeywords.trim() } : {}),
+                });
                 setAddingCategory(false);
+                setCategoryDesc("");
+                setCategoryKeywords("");
                 reload("Category created");
               } catch (e) {
                 setCategoryError((e as Error).message);
@@ -739,6 +749,25 @@ export function Dashboard({
                 placeholder="Parent / Subfolder"
                 value={categoryName}
                 onChange={(e) => setCategoryName(e.target.value)}
+              />
+            </label>
+            <label>
+              Description (optional)
+              <textarea
+                rows={2}
+                maxLength={500}
+                placeholder="Describe what belongs in this folder (used for Smart Folder matching)"
+                value={categoryDesc}
+                onChange={(e) => setCategoryDesc(e.target.value)}
+              />
+            </label>
+            <label>
+              Keywords (optional)
+              <input
+                maxLength={500}
+                placeholder="AI, ChatGPT, Claude, automation"
+                value={categoryKeywords}
+                onChange={(e) => setCategoryKeywords(e.target.value)}
               />
             </label>
             {categoryError && (
@@ -764,10 +793,73 @@ export function Dashboard({
               <p>{user.username ? "@" + user.username : "Telegram account"}</p>
             </div>
           </div>
-          <div className="actions">
+          {folderSuggestions.length > 0 && (
+            <div className="stack" style={{ marginTop: 12 }}>
+              <strong>Suggested new folders</strong>
+              {folderSuggestions.map((s) => (
+                <div key={s.topic_key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <span>📁 {s.name} ({s.count} bookmarks)</span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={async () => {
+                        await api("/folder-suggestions/accept", "POST", {
+                          topic_key: s.topic_key,
+                          name: s.name,
+                          move_bookmark_ids: s.bookmark_ids,
+                        });
+                        setFolderSuggestions((prev) => prev.filter((x) => x.topic_key !== s.topic_key));
+                        reload(`Created folder ${s.name}`);
+                      }}
+                    >
+                      Create
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api("/folder-suggestions/dismiss", "POST", { topic_key: s.topic_key });
+                        setFolderSuggestions((prev) => prev.filter((x) => x.topic_key !== s.topic_key));
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="actions" style={{ flexWrap: "wrap", marginTop: 12 }}>
             <button onClick={() => setDark(!dark)}>
               {dark ? <Sun size={16} /> : <Moon size={16} />}Use{" "}
               {dark ? "light" : "dark"} mode
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const rows = await api<NewFolderSuggestion[]>("/folder-suggestions");
+                  setFolderSuggestions(rows);
+                  if (!rows.length) setToast("No new folder suggestions right now");
+                } catch (e) {
+                  setToast((e as Error).message);
+                }
+              }}
+            >
+              Check folder suggestions
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await api("/recommendations/history", "DELETE");
+                  setToast("Recommendation history reset");
+                } catch (e) {
+                  setToast((e as Error).message);
+                }
+              }}
+            >
+              Reset recommendation history
             </button>
             <button
               onClick={async () => {

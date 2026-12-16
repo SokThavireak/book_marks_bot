@@ -5,6 +5,17 @@ export interface Category {
   icon: string;
   user_id: number | null;
   site_key: string | null;
+  description?: string | null;
+  keywords?: string | null;
+  auto_keywords?: string | null;
+  reason?: string;
+}
+export interface NewFolderSuggestion {
+  topic_key: string;
+  name: string;
+  count: number;
+  bookmark_ids: number[];
+  sample_titles: string[];
 }
 export interface SourceGroup {
   key: string;

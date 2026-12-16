@@ -68,6 +68,9 @@ class Category(Created, Base):
     icon: Mapped[str] = mapped_column(String(64))
     color: Mapped[str] = mapped_column(String(16))
     site_key: Mapped[str | None] = mapped_column(String(253))
+    description: Mapped[str | None] = mapped_column(Text)
+    keywords: Mapped[str | None] = mapped_column(Text)
+    auto_keywords: Mapped[str | None] = mapped_column(Text)
 
 
 class Tag(Created, Base):
@@ -77,6 +80,7 @@ class Tag(Created, Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(80))
     name_key: Mapped[str] = mapped_column(String(240))
+    last_used_at: Mapped[datetime | None]
 
 
 bookmark_tags = Table(
@@ -136,3 +140,30 @@ class LoginToken(Capability, Base):
 
 class UserSession(Capability, Created, Base):
     __tablename__ = "sessions"
+
+
+class FolderDecision(Created, Base):
+    __tablename__ = "folder_decisions"
+    __table_args__ = (
+        Index("ix_folder_decisions_user_created", "user_id", "created_at"),
+        Index("ix_folder_decisions_user_chosen", "user_id", "chosen_category_id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    bookmark_id: Mapped[int | None] = mapped_column(ForeignKey("bookmarks.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(24))
+    suggested_category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="CASCADE")
+    )
+    chosen_category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="CASCADE")
+    )
+    terms: Mapped[str] = mapped_column(Text, default="")
+
+
+class DismissedFolderSuggestion(Created, Base):
+    __tablename__ = "dismissed_folder_suggestions"
+    __table_args__ = (UniqueConstraint("user_id", "topic_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    topic_key: Mapped[str] = mapped_column(String(120))

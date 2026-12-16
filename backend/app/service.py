@@ -1,10 +1,11 @@
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import video_translation
+from . import smart_folders, video_translation, youtube_reader
 from .bookmark_sources import (
     VIDEO_FOLDERS,
     bookmark_source,
@@ -12,10 +13,20 @@ from .bookmark_sources import (
     library_source,
     library_source_domains,
     source_link_identity,
+    youtube_video_id,
 )
 from .bookmark_titles import bookmark_title, has_placeholder_title
-from .categorization import RULES, classify, rank_categories
-from .models import Bookmark, Category, Tag, User, VideoReview
+from .categorization import RULES, classify, rank_categories, suggest_tags
+from .models import (
+    Bookmark,
+    Category,
+    DismissedFolderSuggestion,
+    FolderDecision,
+    Tag,
+    User,
+    VideoReview,
+    utcnow,
+)
 from .page_metadata import EMPTY_PAGE, PageMetadata, fetch_metadata
 from .url_parser import (
     extract_urls,  # noqa: F401 -- shared bot-facing interface
@@ -55,7 +66,10 @@ def get_or_create_user(db, telegram_id, username=None, first_name=None):
 
 
 def _category_dict(row):
-    return {key: getattr(row, key) for key in ("id", "name", "icon", "color", "user_id", "site_key")}
+    return {
+        key: getattr(row, key)
+        for key in ("id", "name", "icon", "color", "user_id", "site_key", "description", "keywords", "auto_keywords")
+    }
 
 
 def _tag_dict(row):
@@ -135,10 +149,171 @@ def list_sources(db, uid):
     ]
 
 
-def suggest_categories(db, uid, url, context=""):
-    ranked = classify(_url(url)[0], context)
-    defaults = {c["name"]: c for c in list_categories(db, uid) if c["user_id"] is None}
+def suggest_categories(db, uid, url, context="", title="", description=""):
+    normalized = _url(url)[0]
+    categories = list_categories(db, uid)
+    page = PageMetadata(title=title, description=description) if (title or description) else EMPTY_PAGE
+    recs = smart_folders.recommend_folders(db, uid, categories, normalized, context, page, limit=3)
+    if recs:
+        return [
+            {
+                **rec.category,
+                "reason": rec.reason,
+                "score": rec.score,
+                "is_custom": rec.is_custom,
+                "matched_terms": list(rec.matched_terms),
+            }
+            for rec in recs
+        ]
+    ranked = classify(normalized, context)
+    defaults = {c["name"]: c for c in categories if c["user_id"] is None}
     return [defaults[name] for name in ranked if name in defaults]
+
+
+def recommend_for_bookmark(db, uid, bookmark_id, *, limit=3):
+    item = get_bookmark(db, uid, bookmark_id)
+    categories = list_categories(db, uid)
+    page = PageMetadata(title=item["title"], description=item["description"] or "")
+    tag_names = tuple(t["name"] for t in item["tags"])
+    recs = smart_folders.recommend_folders(
+        db, uid, categories, item["url"], "", page, tag_names, limit=limit
+    )
+    suggested_tags = suggest_tags(f"{item['title']} {item['description'] or ''}")
+    return {
+        "bookmark_id": item["id"],
+        "recommendations": [
+            {
+                "category": rec.category,
+                "score": rec.score,
+                "reason": rec.reason,
+                "is_custom": rec.is_custom,
+                "matched_terms": list(rec.matched_terms),
+            }
+            for rec in recs
+        ],
+        "suggested_tags": suggested_tags,
+    }
+
+
+def reanalyze_bookmark(db, uid, bookmark_id, *, limit=3):
+    item = get_bookmark(db, uid, bookmark_id)
+    page = fetch_metadata(item["url"])
+    if not page.title:
+        page = PageMetadata(title=item["title"], description=item["description"] or "")
+    language = ""
+    summary = ""
+    if youtube_video_id(urlsplit(item["url"])):
+        yt = youtube_reader.analyze_youtube(item["url"], page, "")
+        signals, caption = video_translation.video_signals(item["url"], yt.signals, yt.caption)
+        language, summary = yt.language, yt.summary
+    else:
+        signals, caption = video_translation.video_signals(item["url"], page, "")
+    categories = list_categories(db, uid)
+    tag_names = tuple(t["name"] for t in item["tags"])
+    recs = smart_folders.recommend_folders(
+        db, uid, categories, item["url"], caption, signals, tag_names, limit=limit
+    )
+    suggested_tags = suggest_tags(
+        " ".join(filter(None, (signals.title or item["title"], signals.description, signals.headings, caption)))
+    )
+    return {
+        "bookmark_id": item["id"],
+        "language": language,
+        "summary": summary,
+        "recommendations": [
+            {
+                "category": rec.category,
+                "score": rec.score,
+                "reason": rec.reason,
+                "is_custom": rec.is_custom,
+                "matched_terms": list(rec.matched_terms),
+            }
+            for rec in recs
+        ],
+        "suggested_tags": suggested_tags,
+    }
+
+
+def record_folder_feedback(
+    db,
+    uid,
+    *,
+    action,
+    bookmark_id=None,
+    suggested_category_id=None,
+    chosen_category_id=None,
+    terms="",
+):
+    if bookmark_id is not None and not terms:
+        row = db.scalar(select(Bookmark).where(Bookmark.user_id == uid, Bookmark.id == bookmark_id))
+        if row is not None:
+            terms = smart_folders.extract_decision_terms(
+                row.title, row.description or "", row.url, tuple(t.name for t in row.tags)
+            )
+    if suggested_category_id is not None:
+        _category_id(db, uid, suggested_category_id)
+    if chosen_category_id is not None:
+        _category_id(db, uid, chosen_category_id)
+    smart_folders.record_decision(
+        db,
+        uid,
+        action=action,
+        bookmark_id=bookmark_id,
+        suggested_category_id=suggested_category_id,
+        chosen_category_id=chosen_category_id,
+        terms=terms,
+    )
+    db.commit()
+
+
+def reset_recommendation_history(db, uid):
+    db.execute(delete(FolderDecision).where(FolderDecision.user_id == uid))
+    db.execute(delete(DismissedFolderSuggestion).where(DismissedFolderSuggestion.user_id == uid))
+    db.commit()
+
+
+def list_folder_suggestions(db, uid):
+    return [
+        {
+            "topic_key": s.topic_key,
+            "name": s.name,
+            "count": s.count,
+            "bookmark_ids": list(s.bookmark_ids),
+            "sample_titles": list(s.sample_titles),
+        }
+        for s in smart_folders.detect_new_folder_suggestions(db, uid)
+    ]
+
+
+def accept_folder_suggestion(db, uid, *, topic_key, name, description=None, move_bookmark_ids=()):
+    folder = create_category(db, uid, name=name, description=description)
+    moved = 0
+    if move_bookmark_ids:
+        rows = db.scalars(
+            select(Bookmark).where(
+                Bookmark.user_id == uid,
+                Bookmark.id.in_(move_bookmark_ids),
+            )
+        ).all()
+        for row in rows:
+            if not row.category_chosen or row.category_id is None:
+                row.category_id = folder["id"]
+                row.category_chosen = True
+                moved += 1
+        db.commit()
+    return {"category": folder, "moved": moved}
+
+
+def dismiss_folder_suggestion(db, uid, topic_key):
+    existing = db.scalar(
+        select(DismissedFolderSuggestion).where(
+            DismissedFolderSuggestion.user_id == uid,
+            DismissedFolderSuggestion.topic_key == topic_key,
+        )
+    )
+    if existing is None:
+        db.add(DismissedFolderSuggestion(user_id=uid, topic_key=topic_key))
+        db.commit()
 
 
 def categorize_capture(categories, url, context, page):
@@ -183,15 +358,38 @@ def _set_category_name(db, uid, row, name):
     row.name, row.name_key = name, name.casefold()
 
 
-def _add_category(db, uid, name, icon, color):
-    row = Category(user_id=uid, icon=icon, color=color)
-    _set_category_name(db, uid, row, name)
+def _refresh_auto_keywords(row):
+    extracted = smart_folders.extract_folder_keywords(
+        row.name, row.description or "", row.keywords or ""
+    )
+    row.auto_keywords = ", ".join(extracted) if extracted else None
+
+
+def _add_category(db, uid, name, icon, color, *, description=None, keywords=None, parent_name=None):
+    full_name = (
+        f"{parent_name.strip()} / {name.strip()}"
+        if parent_name and parent_name.strip() and "/" not in name
+        else name
+    )
+    row = Category(
+        user_id=uid,
+        icon=icon,
+        color=color,
+        description=(description or "").strip() or None,
+        keywords=(keywords or "").strip() or None,
+    )
+    _set_category_name(db, uid, row, full_name)
+    _refresh_auto_keywords(row)
     db.add(row)
     return row
 
 
-def create_category(db, uid, name, icon="folder", color="#2563EB"):
-    row = _add_category(db, uid, name, icon, color)
+def create_category(
+    db, uid, name, icon="folder", color="#2563EB", *, description=None, keywords=None, parent_name=None
+):
+    row = _add_category(
+        db, uid, name, icon, color, description=description, keywords=keywords, parent_name=parent_name
+    )
     _commit(db, "Category name already exists.")
     return _category_dict(row)
 
@@ -199,10 +397,22 @@ def create_category(db, uid, name, icon="folder", color="#2563EB"):
 def update_category(db, uid, row_id, **fields):
     row = _require(db, Category, uid, row_id)
     if "name" in fields:
-        _set_category_name(db, uid, row, fields["name"])
+        parent = fields.get("parent_name")
+        full_name = (
+            f"{parent.strip()} / {fields['name'].strip()}"
+            if parent and parent.strip() and "/" not in fields["name"]
+            else fields["name"]
+        )
+        _set_category_name(db, uid, row, full_name)
     for key in ("color", "icon"):
         if key in fields:
             setattr(row, key, fields[key])
+    if "description" in fields:
+        row.description = (fields["description"] or "").strip() or None
+    if "keywords" in fields:
+        row.keywords = (fields["keywords"] or "").strip() or None
+    if any(k in fields for k in ("name", "description", "keywords", "parent_name")):
+        _refresh_auto_keywords(row)
     _commit(db, "Category name already exists.")
     return _category_dict(row)
 
@@ -263,7 +473,7 @@ def delete_tag(db, uid, row_id):
     db.expire_all()
 
 
-def _set_bookmark(db, uid, row, fields, *, automatic_category=False):
+def _set_bookmark(db, uid, row, fields, *, automatic_category=False, automatic_tags=False):
     if "category_id" in fields:
         row.category_id = _category_id(db, uid, fields["category_id"])
         row.category_chosen = not automatic_category
@@ -273,8 +483,13 @@ def _set_bookmark(db, uid, row, fields, *, automatic_category=False):
         if key in fields:
             setattr(row, key, fields[key])
     if "tags" in fields:
+        previous = {tag.id for tag in row.tags}
         names = {_name(name).casefold(): _name(name) for name in (fields["tags"] or [])}
         row.tags = [_ensure_tag(db, uid, name) for name in names.values()]
+        if not automatic_tags:
+            for tag in row.tags:
+                if tag.id not in previous:
+                    tag.last_used_at = utcnow()
 
 
 def _source_folder(db, uid, source, eligible):
@@ -341,6 +556,7 @@ def create_bookmark(
     url,
     *,
     automatic_category=False,
+    automatic_tags=False,
     read_page_title=False,
     review_token=None,
     **fields,
@@ -389,7 +605,13 @@ def create_bookmark(
         # Claim the unique identity before creating tags or other optional fields.
         db.add(row)
         db.flush()
-        _set_bookmark(db, uid, row, fields, automatic_category=automatic_category)
+        _set_bookmark(
+            db, uid, row, fields, automatic_category=automatic_category, automatic_tags=automatic_tags
+        )
+        if row.category_chosen and row.category_id:
+            smart_folders.record_decision(
+                db, uid, action="manual", bookmark_id=row.id, chosen_category_id=row.category_id
+            )
         if review_token:
             # Keep this capture unsorted until the owner explicitly chooses a folder.
             row.category_chosen = True
@@ -430,7 +652,7 @@ def get_bookmark(db, uid, row_id):
     return _bookmark_dict(_require(db, Bookmark, uid, row_id))
 
 
-def update_bookmark(db, uid, row_id, *, new_category_name=None, **fields):
+def update_bookmark(db, uid, row_id, *, new_category_name=None, automatic_tags=False, **fields):
     try:
         target = _url(fields["url"]) if "url" in fields else None
         clip = clip_identity(target[0]) if target else None
@@ -468,7 +690,25 @@ def update_bookmark(db, uid, row_id, *, new_category_name=None, **fields):
             row.normalized_url, row.domain = target
             row.clip_identity = clip
             row.url = fields["url"]
-        _set_bookmark(db, uid, row, fields)
+        previous_category_id = row.category_id
+        _set_bookmark(db, uid, row, fields, automatic_tags=automatic_tags)
+        if (
+            "category_id" in fields
+            and fields["category_id"] is not None
+            and fields["category_id"] != previous_category_id
+        ):
+            terms = smart_folders.extract_decision_terms(
+                row.title, row.description or "", row.url, tuple(t.name for t in row.tags)
+            )
+            smart_folders.record_decision(
+                db,
+                uid,
+                action="moved" if previous_category_id is not None else "manual",
+                bookmark_id=row.id,
+                suggested_category_id=previous_category_id,
+                chosen_category_id=fields["category_id"],
+                terms=terms,
+            )
         if changed_clip:
             _file_bookmarks_by_source(db, uid, bookmark_source(row.domain))
         db.commit()

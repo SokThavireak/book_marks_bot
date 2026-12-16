@@ -37,10 +37,12 @@ from telegram.ext import (
 )
 
 from app import (
+    bot_folders,
     bot_i18n,
     bot_library,
     bot_video,
     service,
+    smart_folders,
     video_review,
     video_translation,
     youtube_reader,
@@ -58,7 +60,7 @@ from app.bot_links import (
 from app.categorization import suggest_tags
 from app.db import SessionLocal
 from app.models import BotLoginPrompt, LoginCredential, User
-from app.page_metadata import PageMetadata, fetch_metadata
+from app.page_metadata import PageMetadata, fetch_metadata  # noqa: F401
 
 SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
 BOOKMARK_FOLDER_PROMPT = "Reply with the name of the new folder for this bookmark."
@@ -106,7 +108,34 @@ def folder_actions(item_id):
 
 
 def tag_actions(item_id):
-    return [button("🏷 Add tag", f"tagpick:{item_id}:0")]
+    return [button("🏷 Add tag", f"tagpick:{item_id}:0"), button("🔄 Reanalyze", f"reanalyze:{item_id}")]
+
+
+def recommendation_response(db, uid, item, recs, *, index=0, status="✅ Link saved!", yt_lang="", yt_summary=""):
+    item_text = f"{item['title'][:150]}\n{item['url']}"
+    if yt_lang:
+        item_text += f"\nLanguage: {yt_lang}"
+    if yt_summary:
+        item_text += f"\nSummary: {yt_summary[:350]}"
+    if item.get("tags"):
+        item_text += "\nTags: " + ", ".join(f"#{t['name']}" for t in item["tags"])
+    recs = recs[index:]
+    rows = bot_folders.choice_rows(
+        [rec["category"] for rec in recs],
+        bot_folders.last_folder(db, uid),
+        lambda cid: f"set:{item['id']}:{cid}",
+        highlight=True,
+    )
+    lines = [status, "", item_text, ""]
+    if recs:
+        top = recs[0]
+        lines.append(f"Suggested folder: {top['category']['name']}")
+        lines.append(top["reason"])
+    lines.append("Tap a folder to file this bookmark, or leave it unsorted.")
+    rows.extend([folder_actions(item["id"]), tag_actions(item["id"])])
+    skip = button("Skip topic filing", f"recskip:{item['id']}:{recs[0]['category']['id']}") if recs else None
+    rows.append([skip, dashboard_button()] if skip else [dashboard_button()])
+    return Response("\n".join(lines), rows)
 
 
 def filed_bookmark(item, name, lang="en"):
@@ -254,8 +283,8 @@ def capture_regular(db, uid, text, candidates, invalid):
                     " ".join(filter(None, (item["title"], item.get("description"), context)))
                 )
                 if auto_tags:
-                    item = service.update_bookmark(db, uid, item["id"], tags=auto_tags)
-            saved.append((item, False, []))
+                    item = service.update_bookmark(db, uid, item["id"], tags=auto_tags, automatic_tags=True)
+            saved.append((item, False, [], []))
             continue
         page = pages[normalized]
         is_youtube = bool(youtube_video_id(urlsplit(normalized)))
@@ -266,11 +295,20 @@ def capture_regular(db, uid, text, candidates, invalid):
                 yt_notes[normalized] = (yt.language, yt.summary)
         else:
             signals, caption = video_translation.video_signals(normalized, page, context)
-        category_id, suggestions = service.categorize_capture(categories, normalized, caption, signals)
         title = bookmark_title(normalized, page, context)
         auto_tags = suggest_tags(
             " ".join(filter(None, (signals.title or title, signals.description, signals.headings, caption)))
         )
+        smart_recs = smart_folders.recommend_folders(
+            db, uid, categories, normalized, caption, signals, tuple(auto_tags), limit=5
+        )
+        category_id, suggestions = service.categorize_capture(categories, normalized, caption, signals)
+        if smart_recs:
+            suggestions = [r.category for r in smart_recs]
+            if smart_recs[0].is_custom and smart_recs[0].score >= 6.0 and (
+                len(smart_recs) == 1 or smart_recs[0].score - smart_recs[1].score >= 2.5
+            ):
+                category_id = smart_recs[0].category["id"]
         description = (yt_notes[normalized][1] if normalized in yt_notes and yt_notes[normalized][1] else None) or (
             page.description or None
         )
@@ -284,27 +322,28 @@ def capture_regular(db, uid, text, candidates, invalid):
         assigned_category_id = None if is_youtube else category_id
         try:
             item, created = service.create_bookmark(
-                db, uid, url, category_id=assigned_category_id, automatic_category=True, **fields
+                db, uid, url, category_id=assigned_category_id, automatic_category=True,
+                automatic_tags=True, **fields
             )
         except service.ServiceError as error:
             if error.status_code != 404:
                 raise
             # The user's custom category can be deleted while a capture is in progress.
-            item, created = service.create_bookmark(db, uid, url, **fields)
+            item, created = service.create_bookmark(db, uid, url, automatic_tags=True, **fields)
             suggestions = [category for category in suggestions if category["id"] != assigned_category_id]
-        saved.append((item, created, suggestions if created else []))
+        saved.append((item, created, suggestions if created else [], smart_recs if created else []))
 
     if pages:
         current = service.find_captured_bookmarks(db, uid, candidates)
         saved = [
-            (current.get(normalized, item), created, suggestions)
-            for normalized, (item, created, suggestions) in zip(candidates, saved, strict=True)
+            (current.get(normalized, item), created, suggestions, recs)
+            for normalized, (item, created, suggestions, recs) in zip(candidates, saved, strict=True)
         ]
         categories = service.list_categories(db, uid)
     category_names = {category["id"]: category["name"] for category in categories}
 
     if len(saved) == 1:
-        item, created, suggestions = saved[0]
+        item, created, suggestions, smart_recs = saved[0]
         normalized_key = next(iter(candidates))
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
@@ -324,15 +363,21 @@ def capture_regular(db, uid, text, candidates, invalid):
             )
             return Response(f"{status}\n\n{item_text}", actions)
         is_youtube = bool(youtube_video_id(urlsplit(normalized_key)))
-        if is_youtube and suggestions:
-            top = suggestions[0]
-            rows = [[button(f"✅ Accept {top['name']}", f"set:{item['id']}:{top['id']}")]]
-            rows.extend([[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions[1:]])
-            rows.extend(actions)
-            status = "✅ Link saved!" if created else "This link is already in your bookmarks."
-            prompt = f"Suggested folder: {top['name']}. Tap Accept to approve or choose another folder."
-            return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
-        rows = [[button(c["name"], f"set:{item['id']}:{c['id']}")] for c in suggestions]
+        if is_youtube:
+            rec_dicts = [{"category": r.category, "reason": r.reason} for r in smart_recs]
+            if not created:
+                rec_dicts = service.recommend_for_bookmark(db, uid, item["id"], limit=5)["recommendations"]
+                yt_summary = item["description"] or ""
+            return recommendation_response(
+                db, uid, item,
+                rec_dicts,
+                status="✅ Link saved!" if created else "This link is already in your bookmarks.",
+                yt_lang=yt_lang,
+                yt_summary=yt_summary,
+            )
+        rows = bot_folders.choice_rows(
+            suggestions, bot_folders.last_folder(db, uid), lambda cid: f"set:{item['id']}:{cid}"
+        ) if created else []
         rows.extend(actions)
         status = "✅ Link saved!" if created else "This link is already in your bookmarks."
         prompt = (
@@ -341,9 +386,9 @@ def capture_regular(db, uid, text, candidates, invalid):
             else "Choose a folder or leave it unsorted."
         )
         return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
-    count = sum(created for _, created, _ in saved)
+    count = sum(created for _, created, _, _ in saved)
     rows, labels = [], []
-    for i, (item, _, _) in enumerate(saved, 1):
+    for i, (item, _, _, _) in enumerate(saved, 1):
         category_name = category_names.get(item["category_id"])
         label = "Choose folder"
         action = "pick" if category_name else "batch"
@@ -475,6 +520,77 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         if prompt is None:
             return Response("This folder is unavailable.", [[button("Categories", "categories")]])
         return Response(prompt, force_reply=True)
+    if match := re.fullmatch(r"recaccept:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
+        item_id, cid = int(match[1]), int(match[2])
+        categories = service.list_categories(db, uid)
+        category = next((c for c in categories if c["id"] == cid), None)
+        if category is None:
+            return Response("This folder is unavailable.")
+        item = service.update_bookmark(db, uid, item_id, category_id=cid)
+        service.record_folder_feedback(
+            db, uid, action="accepted", bookmark_id=item_id, suggested_category_id=cid, chosen_category_id=cid
+        )
+        return filed_bookmark(item, category["name"], lang)
+    if match := re.fullmatch(r"recnext:([1-9][0-9]{0,17}):([0-9]{1,2}):([1-9][0-9]{0,17})", action):
+        item_id, next_index, rejected_cid = int(match[1]), int(match[2]), int(match[3])
+        service.record_folder_feedback(
+            db, uid, action="rejected", bookmark_id=item_id, suggested_category_id=rejected_cid
+        )
+        item = service.get_bookmark(db, uid, item_id)
+        data = service.recommend_for_bookmark(db, uid, item_id, limit=5)
+        return recommendation_response(db, uid, item, data["recommendations"], index=next_index, status="🔄 Next suggestion")
+    if match := re.fullmatch(r"recskip:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
+        item_id, skipped_cid = int(match[1]), int(match[2])
+        service.record_folder_feedback(
+            db, uid, action="skipped", bookmark_id=item_id, suggested_category_id=skipped_cid
+        )
+        return Response("Bookmark kept uncategorized.", [folder_actions(item_id), tag_actions(item_id), [dashboard_button()]])
+    if match := re.fullmatch(r"reanalyze:([1-9][0-9]{0,17})", action):
+        item_id = int(match[1])
+        item = service.get_bookmark(db, uid, item_id)
+        data = service.reanalyze_bookmark(db, uid, item_id, limit=5)
+        return recommendation_response(
+            db, uid, item,
+            data["recommendations"],
+            index=0,
+            status="🔄 Reanalyzed bookmark",
+            yt_lang=data.get("language", ""),
+            yt_summary=data.get("summary", ""),
+        )
+    if action == "suggestions":
+        pending = service.list_folder_suggestions(db, uid)
+        if not pending:
+            return Response("No new folder suggestions right now.", [[dashboard_button()]])
+        top = pending[0]
+        rows = [
+            [button(f"📁 Create {top['name']}", f"fsaccept:{top['topic_key']}")],
+            [button("Choose existing folder", "categories"), button("Dismiss", f"fsdismiss:{top['topic_key']}")],
+        ]
+        return Response(
+            f"💡 Suggested new folder\n\nYou have saved {top['count']} bookmarks about {top['name']}.\n"
+            f"Would you like to organize them into a new folder?\n\n📁 {top['name']}",
+            rows,
+        )
+    if match := re.fullmatch(r"fsaccept:([a-z0-9-]+)", action):
+        topic_key = match[1]
+        pending = service.list_folder_suggestions(db, uid)
+        target = next((s for s in pending if s["topic_key"] == topic_key), None)
+        if target is None:
+            return Response("This folder suggestion is no longer available.", [[dashboard_button()]])
+        result = service.accept_folder_suggestion(
+            db,
+            uid,
+            topic_key=topic_key,
+            name=target["name"],
+            move_bookmark_ids=target["bookmark_ids"],
+        )
+        return Response(
+            f"✅ Created folder 📁 {result['category']['name']} and organized {result['moved']} bookmark(s).",
+            [[dashboard_button()]],
+        )
+    if match := re.fullmatch(r"fsdismiss:([a-z0-9-]+)", action):
+        service.dismiss_folder_suggestion(db, uid, match[1])
+        return Response("Folder suggestion dismissed.", [[dashboard_button()]])
     if action == "tags":
         tags = service.list_tags(db, uid)
         rows = [[button(f"#{t['name']}", f"tagview:{t['id']}:0")] for t in tags[:20]]
@@ -582,10 +698,12 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             name = category["name"] if category else "Uncategorized"
             return filed_bookmark(item, name, lang)
         if command == "batch":
-            page = PageMetadata(item["title"], item["description"] or "")
-            _, suggestions = service.categorize_capture(categories, item["url"], "", page)
-            if suggestions:
-                rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in suggestions]
+            recs = service.recommend_for_bookmark(db, uid, item["id"], limit=5)["recommendations"]
+            rows = bot_folders.choice_rows(
+                [rec["category"] for rec in recs], bot_folders.last_folder(db, uid),
+                lambda cid: f"set:{item_id}:{cid}",
+            )
+            if rows:
                 rows.append(folder_actions(item_id))
                 return Response(f"Choose a folder for {item['title'][:120]}", rows)
         offset = int(value)
@@ -679,7 +797,9 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     options = {"reply_markup": markup, "disable_web_page_preview": True}
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
-    if query and not result.force_reply and action.startswith(("set:", "pick:", "vr:", "library:", "lang:", "tagpick:", "tagtoggle:", "tagview:")):
+    if query and not result.force_reply and action.startswith(
+        ("set:", "pick:", "vr:", "library:", "lang:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
+    ):
         try:
             await query.edit_message_text(result.text, **options)
             return

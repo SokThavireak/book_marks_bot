@@ -981,3 +981,55 @@ def test_youtube_7step_analysis_summary_tags_and_folder_approval(worker, monkeyp
     # Tapping Accept approves and files under Artificial Intelligence
     approved = deliver(callback=accept_btn.callback_data).await_args
     assert "Saved under Artificial Intelligence" in approved.args[0]
+
+
+def test_video_shows_four_related_folders_and_last_choice(worker, monkeypatch):
+    from app.youtube_reader import YouTubeAnalysis
+
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        other = service.get_or_create_user(db, 202).id
+        related = ["Python coding", "Python projects", "Python tools", "Python lessons"]
+        for name in related:
+            service.create_category(db, uid, name)
+        recent = service.create_category(db, uid, "Reading later")
+        service.create_bookmark(db, uid, "https://example.org/read", category_id=recent["id"])
+        private = service.create_category(db, other, "Private Python")
+        service.create_bookmark(db, other, "https://example.org/private", category_id=private["id"])
+
+    title = "Python coding projects, tools and lessons"
+    monkeypatch.setattr(bot, "fetch_metadata", lambda _: bot.PageMetadata(title))
+    monkeypatch.setattr(
+        bot.youtube_reader, "analyze_youtube",
+        lambda u, p, c: YouTubeAnalysis(signals=p, caption=c, language="en", summary=title),
+    )
+    reply = deliver("https://youtu.be/kqtD5dpn9C8").await_args
+    rows = reply.kwargs["reply_markup"].inline_keyboard
+    choices = [row[0] for row in rows if row[0].callback_data.startswith("set:")]
+    assert len(choices) == 5
+    assert len({b.callback_data for b in choices}) == 5
+    assert all("Python" in b.text or "Programming" in b.text for b in choices[:4])
+    assert choices[-1].text == "🕘 Last used: Reading later"
+    assert all("Private" not in b.text for b in choices)
+    assert "unavailable" in deliver(user=202, callback=choices[-1].callback_data).await_args.args[0]
+    assert "Saved under Reading later" in deliver(callback=choices[-1].callback_data).await_args.args[0]
+    monkeypatch.setattr(bot.bot_video.video_reader, "read_video", lambda _: title)
+    social = deliver("https://www.instagram.com/reel/pythonlessons/").await_args
+    shortcuts = [
+        b for row in social.kwargs["reply_markup"].inline_keyboard for b in row
+        if b.callback_data.startswith("vr:accept:")
+    ]
+    assert len(shortcuts) == 5
+    assert shortcuts[-1].text == "🕘 Last used: Reading later"
+    selected = shortcuts[1]
+    assert f"Filed under {selected.text}" in deliver(callback=selected.callback_data).await_args.args[0]
+    with worker() as db:
+        assert bot.bot_folders.last_folder(db, uid).name == selected.text
+
+
+def test_last_choice_is_unique_and_does_not_displace_a_related_option():
+    folders = [{"id": i, "name": f"Topic {i}"} for i in range(5)]
+    rows = bot.bot_folders.choice_rows(folders, SimpleNamespace(**folders[1]), str)
+    assert [row[0].callback_data for row in rows] == ["0", "2", "3", "4", "1"]
+    assert len(bot.bot_folders.choice_rows(folders, None, str)) == 4
+    assert bot.bot_folders.choice_rows([], None, str) == []
