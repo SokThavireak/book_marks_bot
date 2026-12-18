@@ -5,7 +5,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import smart_folders, video_translation, youtube_reader
+from . import smart_folders, subfolders, video_translation, youtube_reader
 from .bookmark_sources import (
     VIDEO_FOLDERS,
     bookmark_source,
@@ -195,6 +195,38 @@ def recommend_for_bookmark(db, uid, bookmark_id, *, limit=3):
     }
 
 
+def _file_subtopic(db, uid, item, categories, text, tags):
+    parent = next((c for c in categories if c["id"] == item["category_id"]), None)
+    if not parent or parent["site_key"] or "/" in parent["name"]:
+        return None
+    prefix = parent["name"] + " / "
+    children = [c["name"][len(prefix):] for c in categories if c["name"].startswith(prefix)]
+    topic = subfolders.child_topic(parent["name"], children, text, tags)
+    if not topic or len(prefix + topic) > 80:
+        return None
+    path = prefix + topic
+    # Serialize creation for this user and recheck the bookmark after slow network calls.
+    db.scalar(select(User.id).where(User.id == uid).with_for_update())
+    current = db.execute(
+        select(Bookmark.category_id, Bookmark.url, Category.name)
+        .join(Category, Category.id == Bookmark.category_id)
+        .where(Bookmark.id == item["id"], Bookmark.user_id == uid).with_for_update()
+    ).first()
+    if current != (parent["id"], item["url"], parent["name"]):
+        return None
+    existing = select(Category).where(_visible(uid), Category.name_key == path.casefold())
+    folder = db.scalar(existing)
+    if not folder:
+        try:
+            return update_bookmark(db, uid, item["id"], new_category_name=path, automatic_folder=True), path
+        except ServiceError as error:
+            if error.status_code != 409:
+                raise
+            return None
+    updated = update_bookmark(db, uid, item["id"], category_id=folder.id, automatic_folder=True)
+    return updated, folder.name
+
+
 def reanalyze_bookmark(db, uid, bookmark_id, *, limit=3):
     item = get_bookmark(db, uid, bookmark_id)
     page = fetch_metadata(item["url"])
@@ -213,10 +245,12 @@ def reanalyze_bookmark(db, uid, bookmark_id, *, limit=3):
     recs = smart_folders.recommend_folders(
         db, uid, categories, item["url"], caption, signals, tag_names, limit=limit
     )
-    suggested_tags = suggest_tags(
-        " ".join(filter(None, (signals.title or item["title"], signals.description, signals.headings, caption)))
-    )
+    text = " ".join(filter(None, (signals.title or item["title"], signals.description,
+                                  signals.headings, caption, summary)))
+    suggested_tags = suggest_tags(text)
+    filed = _file_subtopic(db, uid, item, categories, text, tag_names)
     return {
+        "filed": filed,
         "bookmark_id": item["id"],
         "language": language,
         "summary": summary,
@@ -694,7 +728,8 @@ def get_bookmark(db, uid, row_id):
     return _bookmark_dict(_require(db, Bookmark, uid, row_id))
 
 
-def update_bookmark(db, uid, row_id, *, new_category_name=None, automatic_tags=False, **fields):
+def update_bookmark(db, uid, row_id, *, new_category_name=None, automatic_tags=False,
+                    automatic_folder=False, **fields):
     try:
         target = _url(fields["url"]) if "url" in fields else None
         clip = clip_identity(target[0]) if target else None
@@ -738,6 +773,7 @@ def update_bookmark(db, uid, row_id, *, new_category_name=None, automatic_tags=F
             "category_id" in fields
             and fields["category_id"] is not None
             and fields["category_id"] != previous_category_id
+            and not automatic_folder
         ):
             terms = smart_folders.extract_decision_terms(
                 row.title, row.description or "", row.url, tuple(t.name for t in row.tags)

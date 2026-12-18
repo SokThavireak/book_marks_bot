@@ -4,6 +4,16 @@ Send a link in a private Telegram chat, then use the dashboard to find it again.
 
 View the seeded demo on [desktop](docs/dashboard-desktop.png) and [mobile](docs/dashboard-mobile.png).
 
+### Create a subfolder in Telegram
+
+Tap **Create subfolder** on a bookmark, choose a parent such as **Programming**, then reply to the bot with just the new name, for example `AI Tools`. The bot creates **Programming / AI Tools** and files that bookmark there. To create an empty subfolder instead, start from `/categories` and tap **Create subfolder**. The picker includes nested folders and shows their full paths.
+
+### Automatic subfolders in Telegram
+
+Tap **Reanalyze** on a bookmark filed in a top-level topic folder. The bot creates or reuses one child folder and moves that bookmark there automatically. For example, a Nano Banana tutorial under Programming can go into **Programming / Image Generation**. Use **Choose folder** to move it back. Bookmarks already in subfolders, source folders or without a topic stay where they are.
+
+For AI naming, set `SUBFOLDER_MODEL` in the worker environment to an installed local Ollama model and restart the worker. The bot uses `VIDEO_TRANSLATION_MODEL` if no separate model is set. It sends the parent, child names, tags and up to 4,000 characters of bookmark content to Ollama on 127.0.0.1 port 11434. If the model is unavailable, the bot uses built-in topic rules. If no topic is identified, it keeps the current folder.
+
 ## Run locally on Windows
 
 Run these commands in PowerShell from the project root. Install Python 3.12 or later, Node.js 22 and Git first. Set `DATABASE_URL` in the root `.env` to the PostgreSQL connection URL shared by the web app and bot.

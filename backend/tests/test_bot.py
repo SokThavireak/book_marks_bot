@@ -105,6 +105,49 @@ def deliver(
     )
 
 
+def test_reanalyze_creates_and_reuses_subfolder(worker, monkeypatch):
+    monkeypatch.setenv("SUBFOLDER_MODEL", "")
+    monkeypatch.setattr(service, "fetch_metadata", lambda _: bot.PageMetadata("Nano Banana 教程"))
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        parent = next(c for c in service.list_categories(db, uid) if c["name"] == "Programming")
+        items = [
+            service.create_bookmark(db, uid, f"https://example.org/{i}", title="Demo", category_id=parent["id"])[0]
+            for i in range(2)
+        ]
+    for item in items:
+        response = deliver(callback=f"reanalyze:{item['id']}")
+        assert "Saved under Programming / Image Generation" in response.await_args.args[0]
+    deliver(callback=f"reanalyze:{items[0]['id']}")
+    with worker() as db:
+        children = [c for c in service.list_categories(db, uid) if c["name"].startswith("Programming / ")]
+        assert len(children) == 1
+        for item in items:
+            assert service.get_bookmark(db, uid, item["id"])["category_id"] == children[0]["id"]
+
+
+@pytest.mark.parametrize("topic", ["Bird Watching", "NONE", "Bad / Path"])
+def test_reanalyze_local_model(worker, monkeypatch, topic):
+    monkeypatch.setenv("SUBFOLDER_MODEL", "local-model")
+    monkeypatch.setattr(service, "fetch_metadata", lambda _: bot.PageMetadata("Identifying sparrows"))
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.read.return_value = json.dumps({"response": json.dumps({"topic": topic})})
+    monkeypatch.setattr(bot.video_translation.http.client, "HTTPConnection", Mock(return_value=connection))
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        parent = service.create_category(db, uid, "Outdoors")
+        item, _ = service.create_bookmark(db, uid, "https://example.org/bird", title="Bird",
+                                          category_id=parent["id"])
+    deliver(callback=f"reanalyze:{item['id']}")
+    connection.request.assert_called_once()
+    with worker() as db:
+        folder_id = service.get_bookmark(db, uid, item["id"])["category_id"]
+        folder = next(c for c in service.list_categories(db, uid) if c["id"] == folder_id)
+        assert folder["name"] == ("Outdoors / Bird Watching" if topic == "Bird Watching" else "Outdoors")
+
+
 def test_library_browses_folders_one_level_at_a_time(worker):
     with worker() as db:
         owner = service.get_or_create_user(db, 101).id
@@ -242,6 +285,42 @@ def test_save_suggestions_duplicate_and_ownership(worker):
         assert items[0]["category_id"] is None
     assert "github" in deliver("/search github").await_args.args[0].lower()
     assert "1 bookmarks" in deliver("/stats").await_args.args[0]
+
+
+def test_create_subfolder_from_bookmark_and_categories(worker):
+    def buttons(reply):
+        return {b.text: b.callback_data for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+                for b in row}
+
+    def choose_parent(reply, parent):
+        action = buttons(reply)["Create subfolder"]
+        page = buttons(deliver(callback=action))
+        while f"📁 {parent}" not in page:
+            page = buttons(deliver(callback=page["More folders"]))
+        return deliver(callback=page[f"📁 {parent}"]).await_args
+
+    saved = deliver("https://github.com")
+    action = buttons(saved)["Create subfolder"]
+    assert "unavailable" in deliver(user=202, callback=action).await_args.args[0]
+    prompt = choose_parent(saved, "Programming")
+    assert isinstance(prompt.kwargs["reply_markup"], ForceReply)
+    assert "Inside Programming" in prompt.args[0]
+    reply = SimpleNamespace(text=prompt.args[0], from_user=SimpleNamespace(id=405))
+    retry = deliver("AI/Tools", reply_to=reply).await_args
+    assert "Inside Programming" in retry.args[0]
+    reply.text = retry.args[0]
+    assert "Saved under Programming / AI Tools" in deliver("AI Tools", reply_to=reply).await_args.args[0]
+    assert "already in use" in deliver("AI Tools", reply_to=reply).await_args.args[0]
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        for i in range(13):
+            service.create_category(db, uid, f"Example {i}")
+    reply.text = choose_parent(deliver("/categories"), "Programming / AI Tools").args[0]
+    assert "Created folder Programming / AI Tools / Images" in deliver("Images", reply_to=reply).await_args.args[0]
+    with worker() as db:
+        categories = {c["id"]: c["name"] for c in service.list_categories(db, uid)}
+        item = service.list_bookmarks(db, uid)[0][0]
+        assert categories[item["category_id"]] == "Programming / AI Tools"
 
 
 def test_regular_link_picker_creates_folder_and_files_the_link(worker):

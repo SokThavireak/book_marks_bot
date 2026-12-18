@@ -81,6 +81,38 @@ def _pagination(page, total, size, action, *, previous="Previous", following="Ne
     return [row] if row else []
 
 
+def parent_choices(db, uid):
+    """Include intermediate topic folders even when only a descendant holds links."""
+    parents = {}
+    for category in service.list_categories(db, uid):
+        parts = category["name"].split(" / ")
+        for depth in range(1, len(parts) + 1):
+            path = parts[:depth]
+            name = " / ".join(path)
+            if len(name) <= 76:
+                parents.setdefault(_folder_key(path), name)
+    return parents
+
+
+def parent_picker(db, uid, item_id, page):
+    parents = sorted(parent_choices(db, uid).items(), key=lambda pair: pair[1].casefold())
+    page = min(page, max(0, (len(parents) - 1) // FOLDER_PAGE_SIZE))
+    start = page * FOLDER_PAGE_SIZE
+    rows = [
+        [Button(f"📁 {name}", callback_data=f"subchoose:{item_id}:{key}")]
+        for key, name in parents[start : start + FOLDER_PAGE_SIZE]
+    ]
+    rows.extend(_pagination(page, len(parents), FOLDER_PAGE_SIZE,
+                            lambda p: f"subpick:{item_id}:{p}", following="More folders"))
+    back = f"pick:{item_id}:0" if item_id else _folder_action()
+    rows.append([Button("Back", callback_data=back)])
+    return "Choose a parent folder for the new subfolder.", rows
+
+
+def parent_key(name):
+    return _folder_key(name.split(" / "))
+
+
 def _bookmark_page(db, uid, page, **filters):
     items, total = service.list_bookmarks(
         db, uid, offset=page * BOOKMARK_PAGE_SIZE, limit=BOOKMARK_PAGE_SIZE, **filters
@@ -176,6 +208,8 @@ def folder_view(db, uid, key="root", folder_page=0, bookmark_page=0):
         rows.append([Button("All topics", callback_data=_folder_action(TOPICS_KEY))])
     label = "New subfolder" if folder.path and not source_root else "Create folder"
     rows.append([Button(label, callback_data=f"library:new:{key}")])
+    if key in ("root", TOPICS_KEY):
+        rows.append([Button("Create subfolder", callback_data="subpick:0:0")])
     if folder.parent_key:
         rows.append([Button("Back", callback_data=_folder_action(folder.parent_key))])
     else:

@@ -65,6 +65,7 @@ from app.page_metadata import PageMetadata, fetch_metadata  # noqa: F401
 
 SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
 BOOKMARK_FOLDER_PROMPT = "Reply with the name of the new folder for this bookmark."
+CHILD_PROMPT = "Reply with the new subfolder name."
 BOOKMARK_TAG_PROMPT = "Reply with tag name(s) for this bookmark (comma-separated)."
 NEW_TAG_PROMPT = "Reply with the name of the new tag."
 
@@ -104,8 +105,11 @@ def button(label, action):
     return Button(label, callback_data=action)
 
 
-def folder_actions(item_id):
-    return [button("Choose folder", f"pick:{item_id}:0"), button("Create folder", f"picknew:{item_id}")]
+def folder_rows(item_id):
+    return [
+        [button("Choose folder", f"pick:{item_id}:0"), button("Create folder", f"picknew:{item_id}")],
+        [button("Create subfolder", f"subpick:{item_id}:0")],
+    ]
 
 
 def tag_actions(item_id):
@@ -132,25 +136,52 @@ def recommendation_response(db, uid, item, recs, *, index=0, status="✅ Link sa
         top = recs[0]
         lines.append(f"Suggested folder: {top['category']['name']}")
         lines.append(top["reason"])
-    lines.append("Tap a folder to file this bookmark, or leave it unsorted.")
-    rows.append(folder_actions(item["id"]))
+    lines.append("Tap a folder to move this bookmark, or keep the current folder." if item["category_id"]
+                 else "Tap a folder to file this bookmark, or leave it unsorted.")
+    rows.extend(folder_rows(item["id"]))
     rows.extend(bot_tags.shortcuts(db, uid, item, yt_summary))
     rows.append(tag_actions(item["id"]))
     skip = button("Skip topic filing", f"recskip:{item['id']}:{recs[0]['category']['id']}") if recs else None
-    rows.append([skip, dashboard_button()] if skip else [dashboard_button()])
+    rows.append([skip, dashboard_button()] if skip and not item["category_id"] else [dashboard_button()])
     return Response("\n".join(lines), rows)
 
 
 def filed_bookmark(db, uid, item, name, lang="en"):
     return Response(
         bot_i18n.t(lang, "saved_under", name=name, title=item["title"][:120]),
-        [folder_actions(item["id"]), *bot_tags.shortcuts(db, uid, item), tag_actions(item["id"]), [dashboard_button()]],
+        [*folder_rows(item["id"]), *bot_tags.shortcuts(db, uid, item), tag_actions(item["id"]), [dashboard_button()]],
     )
 
 
 def bookmark_folder_prompt(item_id, error=""):
     prompt = f"{BOOKMARK_FOLDER_PROMPT}\nBookmark #{item_id}"
     return Response(f"{prompt}\n\n{error}" if error else prompt, force_reply=True)
+
+
+def subfolder_response(db, uid, item_id, key, name=None):
+    parent = bot_library.parent_choices(db, uid).get(key)
+    if not parent:
+        return Response("This parent folder is unavailable.", [
+            [button("Choose another folder", f"subpick:{item_id}:0")]
+        ])
+    target = f"Bookmark #{item_id}" if item_id else "Categories"
+    prompt = f"{CHILD_PROMPT}\n{target}\nInside {parent}"
+    if name is None:
+        return Response(prompt, force_reply=True)
+    path = bot_library.folder_name(f"{parent} / {name}")
+    if not path or "/" in name:
+        limit = 77 - len(parent)
+        return Response(f"{prompt}\n\nEnter one name without / (up to {limit} characters).", force_reply=True)
+    if not item_id:
+        text, rows = bot_library.create_folder(db, uid, path)
+        return Response(text, rows)
+    try:
+        item = service.update_bookmark(db, uid, item_id, new_category_name=path)
+    except service.ServiceError as error:
+        if error.status_code != 409:
+            raise
+        return Response(f"{prompt}\n\nThat name is already in use. Try another name.", force_reply=True)
+    return filed_bookmark(db, uid, item, path)
 
 
 def bookmark_tag_prompt(item_id, error=""):
@@ -360,9 +391,9 @@ def capture_regular(db, uid, text, candidates, invalid):
             item_text += f"\nSummary: {yt_summary[:350]}"
         if item.get("tags"):
             item_text += "\nTags: " + ", ".join(f"#{t['name']}" for t in item["tags"])
-        actions = [folder_actions(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
+        actions = [*folder_rows(item["id"]), tag_actions(item["id"]), [dashboard_button()]]
         if category_name:
-            actions[1:1] = bot_tags.shortcuts(db, uid, item)
+            actions[2:2] = bot_tags.shortcuts(db, uid, item)
             status = (
                 f"✅ Saved under {category_name}."
                 if created
@@ -385,7 +416,7 @@ def capture_regular(db, uid, text, candidates, invalid):
         rows = bot_folders.choice_rows(
             suggestions, bot_folders.last_folder(db, uid), lambda cid: f"set:{item['id']}:{cid}"
         ) if created else []
-        actions[1:1] = bot_tags.shortcuts(db, uid, item)
+        actions[2:2] = bot_tags.shortcuts(db, uid, item)
         rows.extend(actions)
         status = "✅ Link saved!" if created else "This link is already in your bookmarks."
         prompt = (
@@ -552,11 +583,20 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         service.record_folder_feedback(
             db, uid, action="skipped", bookmark_id=item_id, suggested_category_id=skipped_cid
         )
-        return Response("Bookmark kept uncategorized.", [folder_actions(item_id), tag_actions(item_id), [dashboard_button()]])
+        return Response("Bookmark kept uncategorized.", [*folder_rows(item_id), tag_actions(item_id), [dashboard_button()]])
     if match := re.fullmatch(r"reanalyze:([1-9][0-9]{0,17})", action):
         item_id = int(match[1])
         item = service.get_bookmark(db, uid, item_id)
         data = service.reanalyze_bookmark(db, uid, item_id, limit=5)
+        if data["filed"]:
+            updated, path = data["filed"]
+            response = filed_bookmark(db, uid, updated, path)
+            response.text = f"🔄 Reanalyzed bookmark\n{response.text}"
+            if data["language"]:
+                response.text += f"\nLanguage: {data['language']}"
+            if data["summary"]:
+                response.text += f"\nSummary: {data['summary'][:350]}"
+            return response
         return recommendation_response(
             db, uid, item,
             data["recommendations"],
@@ -658,8 +698,19 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         tag_list = ", ".join(f"#{t['name']}" for t in updated["tags"])
         return Response(
             f"✅ Tags saved: {tag_list}\n\n{updated['title'][:120]}",
-            [folder_actions(updated["id"]), tag_actions(updated["id"]), [dashboard_button()]],
+            [*folder_rows(updated["id"]), tag_actions(updated["id"]), [dashboard_button()]],
         )
+    if match := re.fullmatch(r"subpick:([0-9]{1,18}):([0-9]{1,9})", action):
+        item_id, page = map(int, match.groups())
+        if item_id:
+            service.get_bookmark(db, uid, item_id)
+        return Response(*bot_library.parent_picker(db, uid, item_id, page))
+    if match := re.fullmatch(r"(subchoose|subreply):([0-9]{1,18}):([0-9a-f]{18})", action):
+        command, raw_id, key = match.groups()
+        item_id = int(raw_id)
+        if item_id:
+            service.get_bookmark(db, uid, item_id)
+        return subfolder_response(db, uid, item_id, key, argument if command == "subreply" else None)
     if action == "newfolder":
         if not argument:
             return Response(bot_library.FOLDER_PROMPT, force_reply=True)
@@ -711,7 +762,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
                 lambda cid: f"set:{item_id}:{cid}",
             )
             if rows:
-                rows.append(folder_actions(item_id))
+                rows.extend(folder_rows(item_id))
                 return Response(f"Choose a folder for {item['title'][:120]}", rows)
         offset = int(value)
         rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in categories[offset : offset + 8]]
@@ -722,7 +773,8 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             navigation.append(button("More folders", f"pick:{item_id}:{offset + 8}"))
         if navigation:
             rows.append(navigation)
-        rows.append([button("Create folder", f"picknew:{item_id}")])
+        rows.append([button("Create folder", f"picknew:{item_id}"),
+                     button("Create subfolder", f"subpick:{item_id}:0")])
         rows.append([button("Uncategorized", f"set:{item_id}:0")])
         return Response(f"Choose a folder for {item['title'][:120]}", rows)
     if action == "capture":
@@ -768,6 +820,12 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             prompt = replied.text or ""
             if prompt == bot_library.FOLDER_PROMPT:
                 action, argument = "newfolder", text.strip()
+            elif prompt.startswith(CHILD_PROMPT + "\n"):
+                lines = prompt.split("\n", 3)
+                if len(lines) >= 3 and lines[2].startswith("Inside "):
+                    item_id = "0" if lines[1] == "Categories" else lines[1].removeprefix("Bookmark #")
+                    key = bot_library.parent_key(lines[2].removeprefix("Inside "))
+                    action, argument = f"subreply:{item_id}:{key}", text.strip()
             elif prompt.startswith(bot_library.SUBFOLDER_PROMPT):
                 parent = prompt.removeprefix(bot_library.SUBFOLDER_PROMPT)
                 action, argument = "newfolder", f"{parent} / {text.strip()}"
@@ -818,7 +876,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
+        ("set:", "pick:", "subpick:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
     ):
         try:
             await query.edit_message_text(result.text, **options)

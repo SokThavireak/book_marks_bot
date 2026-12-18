@@ -44,6 +44,11 @@ def english(**fields):
         },
         "options": {"temperature": 0, "num_predict": 2048},
     }
+    return local_json(payload, inputs)
+
+
+def local_json(payload, keys):
+    """Read a structured response from the local Ollama server."""
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=25)
     try:
         connection.request(
@@ -55,9 +60,9 @@ def english(**fields):
         result = json.loads(response.read(131072))
         translated = json.loads(result["response"])
         if isinstance(translated, dict) and all(
-            isinstance(translated.get(k), str) and translated[k].strip() for k in inputs
+            isinstance(translated.get(k), str) and translated[k].strip() for k in keys
         ):
-            return {k: translated[k].strip() for k in inputs}
+            return {k: translated[k].strip() for k in keys}
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return {}
     finally:
