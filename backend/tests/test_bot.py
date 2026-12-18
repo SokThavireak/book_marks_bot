@@ -295,9 +295,13 @@ def test_create_subfolder_from_bookmark_and_categories(worker):
     def choose_parent(reply, parent):
         action = buttons(reply)["Create subfolder"]
         page = buttons(deliver(callback=action))
-        while f"📁 {parent}" not in page:
-            page = buttons(deliver(callback=page["More folders"]))
-        return deliver(callback=page[f"📁 {parent}"]).await_args
+        for part in parent.split(" / "):
+            while f"📁 {part}" not in page:
+                page = buttons(deliver(callback=page["More folders"]))
+            previous = page
+            page = buttons(deliver(callback=page[f"📁 {part}"]))
+            assert buttons(deliver(callback=page["Back"])) == previous
+        return deliver(callback=page["Confirm new subfolder here"]).await_args
 
     saved = deliver("https://github.com")
     action = buttons(saved)["Create subfolder"]
@@ -306,6 +310,9 @@ def test_create_subfolder_from_bookmark_and_categories(worker):
     assert isinstance(prompt.kwargs["reply_markup"], ForceReply)
     assert "Inside Programming" in prompt.args[0]
     reply = SimpleNamespace(text=prompt.args[0], from_user=SimpleNamespace(id=405))
+    returned = deliver("/back", reply_to=reply)
+    assert "Confirm new subfolder here" in buttons(returned)
+    assert "📁 Programming" in returned.await_args.args[0]
     retry = deliver("AI/Tools", reply_to=reply).await_args
     assert "Inside Programming" in retry.args[0]
     reply.text = retry.args[0]
@@ -321,6 +328,40 @@ def test_create_subfolder_from_bookmark_and_categories(worker):
         categories = {c["id"]: c["name"] for c in service.list_categories(db, uid)}
         item = service.list_bookmarks(db, uid)[0][0]
         assert categories[item["category_id"]] == "Programming / AI Tools"
+
+
+def test_folder_picker_opens_one_level_before_confirming(worker):
+    def buttons(reply):
+        return {b.text: b.callback_data for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+                for b in row}
+
+    saved = deliver("https://github.com")
+    with worker() as db:
+        uid = service.get_or_create_user(db, 101).id
+        item = service.list_bookmarks(db, uid)[0][0]
+        service.create_category(db, uid, "Information Technology")
+        leaf = service.create_category(db, uid, "Information Technology / Artificial Intelligence / Tools")
+    for label in ("Create subfolder", "Choose folder"):
+        root = buttons(deliver(callback=buttons(saved)[label]))
+        assert "Create subfolder" in buttons(deliver(callback=root["Back"]))
+        while "📁 Information Technology" not in root:
+            root = buttons(deliver(callback=root["More folders"]))
+        # A separate top-level Artificial Intelligence category is seeded by default.
+        assert not any(" / " in name for name in root)
+        parent = buttons(deliver(callback=root["📁 Information Technology"]))
+        assert "📁 Artificial Intelligence" in parent and "📁 Tools" not in parent
+        assert parent["📁 Artificial Intelligence"] != root.get("📁 Artificial Intelligence")
+        assert "Confirm new subfolder here" in parent
+        child = buttons(deliver(callback=parent["📁 Artificial Intelligence"]))
+        assert buttons(deliver(callback=child["Back"])) == parent
+        end = buttons(deliver(callback=child["📁 Tools"]))
+        assert "Confirm new subfolder here" in end and "Back" in end
+        assert ("Confirm save here" in end) == (label == "Choose folder")
+    with worker() as db:
+        assert service.get_bookmark(db, uid, item["id"])["category_id"] == item["category_id"]
+    deliver(callback=end["Confirm save here"])
+    with worker() as db:
+        assert service.get_bookmark(db, uid, item["id"])["category_id"] == leaf["id"]
 
 
 def test_regular_link_picker_creates_folder_and_files_the_link(worker):

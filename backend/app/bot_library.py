@@ -39,7 +39,7 @@ class Folder:
     children: dict[str, "Folder"] = field(default_factory=dict)
 
 
-def _folder_index(db, uid):
+def _folder_index(db, uid, *, topics_only=False):
     index = {"root": Folder(()), TOPICS_KEY: Folder((), parent_key="root")}
     categories = {category["id"]: category for category in service.list_categories(db, uid)}
 
@@ -60,6 +60,8 @@ def _folder_index(db, uid):
 
     for category in categories.values():
         add_category(TOPICS_KEY, category)
+    if topics_only:
+        return index
     for source in service.list_sources(db, uid):
         path = (source["name"],)
         key = _folder_key(path, source["key"])
@@ -81,32 +83,58 @@ def _pagination(page, total, size, action, *, previous="Previous", following="Ne
     return [row] if row else []
 
 
-def parent_choices(db, uid):
-    """Include intermediate topic folders even when only a descendant holds links."""
-    parents = {}
-    for category in service.list_categories(db, uid):
-        parts = category["name"].split(" / ")
-        for depth in range(1, len(parts) + 1):
-            path = parts[:depth]
-            name = " / ".join(path)
-            if len(name) <= 76:
-                parents.setdefault(_folder_key(path), name)
-    return parents
+def parent_name(db, uid, key):
+    folder = _folder_index(db, uid, topics_only=True).get(key)
+    return " / ".join(folder.path) if folder else None
 
 
-def parent_picker(db, uid, item_id, page):
-    parents = sorted(parent_choices(db, uid).items(), key=lambda pair: pair[1].casefold())
-    page = min(page, max(0, (len(parents) - 1) // FOLDER_PAGE_SIZE))
-    start = page * FOLDER_PAGE_SIZE
+def folder_picker(db, uid, item_id, page=0, key=TOPICS_KEY, *, title=None):
+    """Browse one level. Only explicit confirmation files a bookmark or asks for a name."""
+    creating = title is None
+    mode = "subpick" if creating else "pick"
+    index = _folder_index(db, uid, topics_only=True)
+    folder = index.get(key)
+    if not folder:
+        return "This folder is unavailable.", [[Button("Back", callback_data=f"{mode}:{item_id}:0")]]
+
+    def navigate(target, number=0):
+        return f"{mode}:{item_id}:{number}:{target}"
+
+    def children_of(node):
+        return sorted(node.children, key=lambda k: index[k].path[-1].casefold())
+
+    size = 8
+    children = children_of(folder)
+    page = min(page, max(0, (len(children) - 1) // size))
+    start = page * size
     rows = [
-        [Button(f"📁 {name}", callback_data=f"subchoose:{item_id}:{key}")]
-        for key, name in parents[start : start + FOLDER_PAGE_SIZE]
+        [Button(f"📁 {index[child].path[-1]}", callback_data=navigate(child))]
+        for child in children[start : start + size]
     ]
-    rows.extend(_pagination(page, len(parents), FOLDER_PAGE_SIZE,
-                            lambda p: f"subpick:{item_id}:{p}", following="More folders"))
-    back = f"pick:{item_id}:0" if item_id else _folder_action()
+    rows.extend(_pagination(page, len(children), size, lambda p: navigate(key, p), following="More folders"))
+    path = " / ".join(folder.path)
+    text = "Choose a parent folder" if creating else f"Choose a folder for {title[:120]}"
+    text += f"\n\n📁 {path or 'All topics'}"
+    if path:
+        parent = index[folder.parent_key]
+        back = navigate(folder.parent_key, children_of(parent).index(key) // size)
+        if not creating and folder.category_id:
+            rows.append([Button("Confirm save here", callback_data=f"set:{item_id}:{folder.category_id}")])
+        if len(path) <= 76:
+            rows.append([Button("Confirm new subfolder here", callback_data=f"subnew:{item_id}:{key}")])
+        else:
+            text += "\nThis path is too long for another subfolder."
+        if children:
+            text += "\nOpen a folder below to go deeper."
+    else:
+        back = f"card:{item_id}" if item_id else _folder_action()
+        if not creating:
+            rows.append([Button("Create folder", callback_data=f"picknew:{item_id}"),
+                         Button("Create subfolder", callback_data=f"subpick:{item_id}:0")])
     rows.append([Button("Back", callback_data=back)])
-    return "Choose a parent folder for the new subfolder.", rows
+    if not path and not creating:
+        rows.append([Button("Uncategorized", callback_data=f"set:{item_id}:0")])
+    return text, rows
 
 
 def parent_key(name):

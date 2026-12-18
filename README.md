@@ -6,7 +6,9 @@ View the seeded demo on [desktop](docs/dashboard-desktop.png) and [mobile](docs/
 
 ### Create a subfolder in Telegram
 
-Tap **Create subfolder** on a bookmark, choose a parent such as **Programming**, then reply to the bot with just the new name, for example `AI Tools`. The bot creates **Programming / AI Tools** and files that bookmark there. To create an empty subfolder instead, start from `/categories` and tap **Create subfolder**. The picker includes nested folders and shows their full paths.
+Tap **Create subfolder** on a bookmark or in `/categories`. Open a folder to see its immediate children. Tap another folder to go deeper or **Back** to go up one level. When the path is right, tap **Confirm new subfolder here** and reply with just the name, such as `AI Tools`. Reply `/back` to the prompt to return without creating anything. Starting from a bookmark also files it in the new folder. Starting from `/categories` creates an empty folder.
+
+To move a bookmark into an existing folder, tap **Choose folder**, open the destination and tap **Confirm save here**.
 
 ### Automatic subfolders in Telegram
 

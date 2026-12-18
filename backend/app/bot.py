@@ -159,13 +159,13 @@ def bookmark_folder_prompt(item_id, error=""):
 
 
 def subfolder_response(db, uid, item_id, key, name=None):
-    parent = bot_library.parent_choices(db, uid).get(key)
-    if not parent:
+    parent = bot_library.parent_name(db, uid, key)
+    if not parent or len(parent) > 76:
         return Response("This parent folder is unavailable.", [
-            [button("Choose another folder", f"subpick:{item_id}:0")]
+            [button("Back", f"subpick:{item_id}:0")]
         ])
     target = f"Bookmark #{item_id}" if item_id else "Categories"
-    prompt = f"{CHILD_PROMPT}\n{target}\nInside {parent}"
+    prompt = f"{CHILD_PROMPT}\n{target}\nInside {parent}\nReply /back to return without creating a folder."
     if name is None:
         return Response(prompt, force_reply=True)
     path = bot_library.folder_name(f"{parent} / {name}")
@@ -700,12 +700,23 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             f"✅ Tags saved: {tag_list}\n\n{updated['title'][:120]}",
             [*folder_rows(updated["id"]), tag_actions(updated["id"]), [dashboard_button()]],
         )
-    if match := re.fullmatch(r"subpick:([0-9]{1,18}):([0-9]{1,9})", action):
-        item_id, page = map(int, match.groups())
-        if item_id:
-            service.get_bookmark(db, uid, item_id)
-        return Response(*bot_library.parent_picker(db, uid, item_id, page))
-    if match := re.fullmatch(r"(subchoose|subreply):([0-9]{1,18}):([0-9a-f]{18})", action):
+    if match := re.fullmatch(r"card:([1-9][0-9]{0,17})", action):
+        item = service.get_bookmark(db, uid, int(match[1]))
+        name = next((c["name"] for c in service.list_categories(db, uid)
+                     if c["id"] == item["category_id"]), "Uncategorized")
+        return filed_bookmark(db, uid, item, name, lang)
+    if match := re.fullmatch(r"subchoose:([0-9]{1,18}):([0-9a-f]{18})", action):
+        # Old Telegram messages used subchoose for a direct parent selection.
+        action = f"subpick:{match[1]}:0:{match[2]}"
+    if match := re.fullmatch(r"(subpick|pick):([0-9]{1,18}):([0-9]{1,9})(?::(topics|[0-9a-f]{18}))?", action):
+        mode, raw_id, page, key = match.groups()
+        item_id = int(raw_id)
+        item = service.get_bookmark(db, uid, item_id) if item_id or mode == "pick" else None
+        title = item["title"] if mode == "pick" else None
+        return Response(*bot_library.folder_picker(
+            db, uid, item_id, int(page), key or bot_library.TOPICS_KEY, title=title
+        ))
+    if match := re.fullmatch(r"(subnew|subreply):([0-9]{1,18}):([0-9a-f]{18})", action):
         command, raw_id, key = match.groups()
         item_id = int(raw_id)
         if item_id:
@@ -743,7 +754,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             + "\n".join(f"{n}. {b['title'][:100]}\n{b['url'][:200]}" for n, b in enumerate(items, 1)),
             [[dashboard_button()]],
         )
-    if re.fullmatch(r"(batch|pick|set):[1-9][0-9]{0,17}:[0-9]{1,18}", action):
+    if re.fullmatch(r"(batch|set):[1-9][0-9]{0,17}:[0-9]{1,18}", action):
         command, item_id, value = action.split(":")
         item = service.get_bookmark(db, uid, int(item_id))
         categories = service.list_categories(db, uid)
@@ -764,19 +775,7 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             if rows:
                 rows.extend(folder_rows(item_id))
                 return Response(f"Choose a folder for {item['title'][:120]}", rows)
-        offset = int(value)
-        rows = [[button(c["name"], f"set:{item_id}:{c['id']}")] for c in categories[offset : offset + 8]]
-        navigation = []
-        if offset:
-            navigation.append(button("Previous", f"pick:{item_id}:{max(0, offset - 8)}"))
-        if offset + 8 < len(categories):
-            navigation.append(button("More folders", f"pick:{item_id}:{offset + 8}"))
-        if navigation:
-            rows.append(navigation)
-        rows.append([button("Create folder", f"picknew:{item_id}"),
-                     button("Create subfolder", f"subpick:{item_id}:0")])
-        rows.append([button("Uncategorized", f"set:{item_id}:0")])
-        return Response(f"Choose a folder for {item['title'][:120]}", rows)
+        return Response(*bot_library.folder_picker(db, uid, item["id"], title=item["title"]))
     if action == "capture":
         return capture(db, uid, text, hidden_urls, lang)
     return Response("Use /help to see available commands.")
@@ -805,19 +804,19 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = message.text or message.caption or ""
     hidden_urls = []
     argument = ""
+    replied = getattr(message, "reply_to_message", None)
+    author = getattr(replied, "from_user", None)
+    prompt = (replied.text or "") if author and author.id == context.bot.id else ""
     if query:
         await query.answer()
         action = query.data or ""
-    elif text.startswith("/"):
+    elif text.startswith("/") and not (text.strip() == "/back" and prompt.startswith(CHILD_PROMPT + "\n")):
         command, _, argument = text.partition(" ")
         action = command[1:].split("@")[0].lower()
         argument = argument.strip()
     else:
         action = "capture"
-        replied = getattr(message, "reply_to_message", None)
-        author = getattr(replied, "from_user", None)
-        if author and author.id == context.bot.id:
-            prompt = replied.text or ""
+        if prompt:
             if prompt == bot_library.FOLDER_PROMPT:
                 action, argument = "newfolder", text.strip()
             elif prompt.startswith(CHILD_PROMPT + "\n"):
@@ -825,7 +824,10 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if len(lines) >= 3 and lines[2].startswith("Inside "):
                     item_id = "0" if lines[1] == "Categories" else lines[1].removeprefix("Bookmark #")
                     key = bot_library.parent_key(lines[2].removeprefix("Inside "))
-                    action, argument = f"subreply:{item_id}:{key}", text.strip()
+                    if text.strip() == "/back":
+                        action = f"subpick:{item_id}:0:{key}"
+                    else:
+                        action, argument = f"subreply:{item_id}:{key}", text.strip()
             elif prompt.startswith(bot_library.SUBFOLDER_PROMPT):
                 parent = prompt.removeprefix(bot_library.SUBFOLDER_PROMPT)
                 action, argument = "newfolder", f"{parent} / {text.strip()}"
@@ -876,7 +878,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "subpick:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
+        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
     ):
         try:
             await query.edit_message_text(result.text, **options)
