@@ -91,7 +91,7 @@ To include the configured Telegram worker, run `docker compose --profile telegra
 
 ### Deploy Docker to Vercel
 
-The root `vercel.json` builds the dashboard and FastAPI together from `Dockerfile`. It also runs one Telegram polling daemon in Singapore (`sin1`). Vercel Daemons are available in production deployments. The web service and bot share an external PostgreSQL database. [Vercel Docker Compose deployment guide](https://vercel.com/i/can-you-run-docker-compose-on-vercel).
+The root `vercel.json` builds the dashboard and FastAPI together from `Dockerfile`. Telegram posts messages and button taps to the authenticated FastAPI route at `/telegram/webhook`. No polling worker is needed on Vercel or your PC. The dashboard and bot share PostgreSQL. [Vercel Docker Compose deployment guide](https://vercel.com/i/can-you-run-docker-compose-on-vercel).
 
 1. From this directory, run `npx.cmd vercel@latest login` and `npx.cmd vercel@latest link` in PowerShell. Select the Vercel project that should host Smart Bookmark.
 2. Create a PostgreSQL database reachable from Vercel, preferably in the same region. In the Vercel project settings, set these production environment variables.
@@ -117,7 +117,14 @@ The root `vercel.json` builds the dashboard and FastAPI together from `Dockerfil
    }
    ```
 
-4. Stop any local polling worker using the same Telegram token, then run `npx.cmd vercel@latest deploy --prod`. Open `/health` on the production origin and check for `{"status":"ok"}`. Confirm the Telegram daemon is running in Vercel, then send `/login` to your bot.
+4. Stop any local polling worker using the same Telegram token, then run `npx.cmd vercel@latest deploy --prod`. Open `/health` on the production origin and check for `{"status":"ok"}`. Register one trusted production origin with Telegram after deployment. Run the commands below with the matching bot token in the root `.env`. Repeat only if the token or origin changes. Starting a polling worker with this token removes the webhook.
+
+   ```powershell
+   $env:PYTHONPATH = "backend"
+   .\.venv\Scripts\python -m app.register_webhook https://bookmarksbot-alpha.vercel.app
+   ```
+
+   Registration checks that unsigned requests fail and signed requests succeed. It preserves queued updates. Send `/help` in Telegram to check delivery.
 
 ## Configuration
 

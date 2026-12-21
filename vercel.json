@@ -10,13 +10,5 @@
   },
   "rewrites": [
     { "source": "/(.*)", "destination": { "service": "web" } }
-  ],
-  "daemons": {
-    "telegram": {
-      "root": ".",
-      "entrypoint": "Dockerfile",
-      "command": ["python", "-m", "app.bot"],
-      "instances": { "sin1": 1 }
-    }
-  }
+  ]
 }

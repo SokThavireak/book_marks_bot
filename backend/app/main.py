@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, page_metadata, schemas, service, video_reader
+from . import auth, page_metadata, schemas, service, video_reader, webhook
 from .db import SessionLocal
 from .models import LoginCredential, User
 
@@ -76,6 +76,10 @@ async def protect_requests(request: Request, call_next):
                 headers={"Retry-After": "60", "Cache-Control": "no-store"},
             )
     response = await call_next(request)
+    if (request.method == 'POST' and request.url.path.startswith('/api/v1/auth/')
+            and response.status_code < 300 and os.getenv('VERCEL_ENV') == 'production'):
+        from starlette.background import BackgroundTask
+        response.background = BackgroundTask(webhook.refresh_menu)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     if request.url.path == TELEGRAM_PAGE:
@@ -365,6 +369,7 @@ def health(db: DB):
 
 
 app.include_router(api)
+app.include_router(webhook.router)
 assets = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if assets.is_dir():
 
