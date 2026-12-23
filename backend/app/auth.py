@@ -108,7 +108,20 @@ def set_up_password(db: Session, token: str, username: str, password: str):
 
 
 def login_with_password(db: Session, username: str, password: str):
-    account = db.scalar(select(LoginCredential).where(LoginCredential.username == username.lower()))
+    cleaned = (username or "").strip().lower()
+    if "@" in cleaned:
+        user = db.scalar(
+            select(User).where(User.email == cleaned, User.email_verified_at.is_not(None))
+        )
+        if user is not None and user.email_password_salt and user.email_password_hash:
+            candidate = password_hash(password, user.email_password_salt)
+            if not hmac.compare_digest(candidate, user.email_password_hash):
+                return None
+            return user.id, create_session(db, user.id)
+        # Constant-time dummy work when email account is absent or has no email password.
+        password_hash(password, bytes(16))
+        return None
+    account = db.scalar(select(LoginCredential).where(LoginCredential.username == cleaned))
     candidate = password_hash(password, account.salt if account else bytes(16))
     expected = account.password_hash if account else bytes(32)
     if not hmac.compare_digest(candidate, expected) or account is None:
@@ -161,7 +174,7 @@ def create_session(db: Session, user_id: int, *, replace_existing: bool = False)
     current = now()
     raw = secrets.token_urlsafe(32)
     # Serialize session creation and revocation on this account row.
-    db.execute(update(User).where(User.id == user_id, User.telegram_id > 0).values(bot_signed_out=False))
+    db.execute(update(User).where(User.id == user_id).values(bot_signed_out=False))
     if replace_existing:
         db.execute(delete(UserSession).where(UserSession.user_id == user_id))
     db.execute(delete(UserSession).where(UserSession.expires_at <= current))
@@ -187,7 +200,12 @@ def session_for(db: Session, raw: str):
             UserSession.expires_at > now(),
             or_(
                 User.telegram_id == -1,
-                User.bot_signed_out.is_(False) & LoginCredential.user_id.is_not(None),
+                User.bot_signed_out.is_(False)
+                & or_(
+                    LoginCredential.user_id.is_not(None),
+                    User.google_sub.is_not(None),
+                    User.email_verified_at.is_not(None),
+                ),
             ),
         )
     )

@@ -84,7 +84,19 @@ function App() {
       }}
     />
   ) : (
-    <Login error={error} signIn={signIn} mode={token ? (setup ? "setup" : "demo") : "login"} signingIn={signingIn} />
+    <Login
+      error={error}
+      signIn={signIn}
+      onAuthenticated={(profile) => {
+        const home = loginPath ? location.pathname.replace(/login\/?$/, "") : location.pathname;
+        history.replaceState(null, "", home + location.search);
+        setToken(null);
+        setError("");
+        setUser(profile);
+      }}
+      mode={token ? (setup ? "setup" : "demo") : "login"}
+      signingIn={signingIn}
+    />
   );
 }
 const dashboardUrl = localhostLoginUrl(window.location.href);

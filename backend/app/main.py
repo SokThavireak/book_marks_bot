@@ -17,8 +17,10 @@ from sqlalchemy.orm import Session
 
 from . import (
     auth,
+    auth_accounts,
     bot_reminders,
     bot_share,
+    google_auth,
     page_metadata,
     schemas,
     service,
@@ -47,6 +49,26 @@ DB = Annotated[Session, Depends(database)]
 
 @app.exception_handler(service.ServiceError)
 async def service_error(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
+
+
+@app.exception_handler(auth_accounts.GoogleLinkRequiredError)
+async def google_link_required_error(request, exc):
+    return JSONResponse(
+        {
+            "detail": str(exc),
+            "link_required": True,
+            "link_token": exc.link_token,
+            "masked_email": exc.masked_email,
+            "has_password": exc.has_password,
+            "has_telegram": exc.has_telegram,
+        },
+        status_code=exc.status_code,
+    )
+
+
+@app.exception_handler(auth_accounts.AuthFlowError)
+async def auth_flow_error(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
 
 
@@ -79,7 +101,15 @@ def limited(key, limit):
 async def protect_requests(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         peer = request.client.host if request.client else "local"
-        login = request.url.path in {"/api/v1/auth/exchange", "/api/v1/auth/login", "/api/v1/auth/setup"}
+        login = request.url.path.startswith(
+            (
+                "/api/v1/auth/exchange",
+                "/api/v1/auth/login",
+                "/api/v1/auth/setup",
+                "/api/v1/auth/email/",
+                "/api/v1/auth/google",
+            )
+        )
         if limited((peer, login), 30 if login else 360):
             return JSONResponse(
                 {"detail": "Please try again in a minute."},
@@ -130,10 +160,98 @@ def profile(db, user_id, raw):
     return {
         "id": user.id,
         "first_name": user.first_name,
-        "username": credential.username if credential else user.username,
+        "username": (credential.username if credential else None) or user.username or user.email,
+        "email": user.email,
         "timezone": user.timezone,
         "csrf_token": auth.csrf(raw),
     }
+
+
+@api.get("/auth/config")
+def auth_config(db: DB):
+    g_enabled = auth_accounts.google_auth_enabled(db)
+    bot_username = (
+        os.getenv("TELEGRAM_BOT_USERNAME")
+        or os.getenv("VITE_TELEGRAM_BOT_USERNAME")
+        or "ThavireakBookmarkBot"
+    ).lstrip("@").strip() or "ThavireakBookmarkBot"
+    return {
+        "email_auth_enabled": auth_accounts.email_auth_enabled(db),
+        "google_auth_enabled": g_enabled,
+        "google_client_id": google_auth.google_client_id() if g_enabled else None,
+        "bot_username": bot_username,
+    }
+
+
+@api.post("/auth/email/start")
+def email_signup_start(payload: schemas.EmailSignupStart, request: Request, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.start_email_verification(
+        db, email=payload.email, password=payload.password, purpose="signup"
+    )
+
+
+@api.post("/auth/email/resend")
+def email_signup_resend(payload: schemas.EmailAttemptToken, request: Request, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.resend_email_verification(
+        db, attempt_token=payload.attempt_token, purpose="signup"
+    )
+
+
+@api.post("/auth/email/change")
+def email_signup_change(payload: schemas.EmailChangeRequest, request: Request, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.change_email_verification(
+        db, attempt_token=payload.attempt_token, new_email=payload.email, purpose="signup"
+    )
+
+
+@api.post("/auth/email/verify")
+def email_signup_verify(payload: schemas.EmailVerifyRequest, request: Request, response: Response, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_email_auth_enabled(db)
+    user_id, raw = auth_accounts.verify_email_code(
+        db, attempt_token=payload.attempt_token, code=payload.code, purpose="signup"
+    )
+    return sign_in(request, response, db, user_id, raw)
+
+
+@api.post("/auth/google")
+def google_sign_in(payload: schemas.GoogleCredentialRequest, request: Request, response: Response, db: DB):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_google_auth_enabled(db)
+    user_id, raw = auth_accounts.authenticate_google(db, payload.credential)
+    return sign_in(request, response, db, user_id, raw)
+
+
+@api.post("/auth/google/confirm-link")
+def google_confirm_link(
+    payload: schemas.GoogleConfirmLinkRequest, request: Request, response: Response, db: DB
+):
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the dashboard directly.")
+    auth_accounts.require_google_auth_enabled(db)
+    session_user_id = None
+    raw_cookie = request.cookies.get(session_cookie_name(request), "")
+    if 0 < len(raw_cookie) < 128:
+        sess = auth.session_for(db, raw_cookie)
+        if sess is not None:
+            provided = request.headers.get("X-CSRF-Token", "")
+            if provided.isascii() and compare_digest(auth.csrf(raw_cookie), provided):
+                session_user_id = sess.user_id
+    user_id, raw = auth_accounts.confirm_google_link(
+        db, link_token=payload.link_token, password=payload.password, session_user_id=session_user_id
+    )
+    return sign_in(request, response, db, user_id, raw)
 
 
 @api.post("/auth/exchange")
@@ -216,12 +334,67 @@ def me(request: Request, db: DB, session: Current):
 @api.post("/auth/logout", status_code=204)
 def logout(request: Request, response: Response, db: DB, session: Current):
     user = db.get(User, session.user_id)
-    if user.telegram_id > 0:
+    if user and user.telegram_id is not None and user.telegram_id > 0:
         auth.sign_out_account(db, user.id)
     else:
         db.delete(session)
         db.commit()
     set_session_cookie(request, response, "", 0)
+
+
+@api.get("/account/methods")
+def get_account_methods(db: DB, session: Current):
+    return auth_accounts.account_methods(db, session.user_id)
+
+
+@api.post("/account/link/email/start")
+def link_email_start(payload: schemas.EmailLinkStart, db: DB, session: Current):
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.start_email_verification(
+        db, email=payload.email, password=payload.password, purpose="link_email", user_id=session.user_id
+    )
+
+
+@api.post("/account/link/email/resend")
+def link_email_resend(payload: schemas.EmailAttemptToken, db: DB, session: Current):
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.resend_email_verification(
+        db, attempt_token=payload.attempt_token, purpose="link_email", user_id=session.user_id
+    )
+
+
+@api.post("/account/link/email/change")
+def link_email_change(payload: schemas.EmailChangeRequest, db: DB, session: Current):
+    auth_accounts.require_email_auth_enabled(db)
+    return auth_accounts.change_email_verification(
+        db, attempt_token=payload.attempt_token, new_email=payload.email, purpose="link_email", user_id=session.user_id
+    )
+
+
+@api.post("/account/link/email/verify")
+def link_email_verify(payload: schemas.EmailVerifyRequest, db: DB, session: Current):
+    auth_accounts.require_email_auth_enabled(db)
+    auth_accounts.verify_email_code(
+        db, attempt_token=payload.attempt_token, code=payload.code, purpose="link_email", user_id=session.user_id
+    )
+    return auth_accounts.account_methods(db, session.user_id)
+
+
+@api.post("/account/link/google")
+def link_google(payload: schemas.GoogleCredentialRequest, db: DB, session: Current):
+    auth_accounts.require_google_auth_enabled(db)
+    auth_accounts.link_google_to_user(db, user_id=session.user_id, credential=payload.credential)
+    return auth_accounts.account_methods(db, session.user_id)
+
+
+@api.post("/account/link/telegram")
+def link_telegram_start(db: DB, session: Current):
+    bot_username = (
+        os.getenv("TELEGRAM_BOT_USERNAME")
+        or os.getenv("VITE_TELEGRAM_BOT_USERNAME")
+        or "ThavireakBookmarkBot"
+    )
+    return auth_accounts.issue_telegram_link_token(db, session.user_id, bot_username=bot_username)
 
 
 @api.get("/search")

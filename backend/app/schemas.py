@@ -20,11 +20,12 @@ class TelegramAuth(Input):
 
 
 class PasswordLogin(Input):
-    username: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-zA-Z0-9_]{3,32}$")]
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
     password: str = Field(min_length=1, max_length=128)
 
 
-class PasswordSetup(PasswordLogin):
+class PasswordSetup(Input):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-zA-Z0-9_]{3,32}$")]
     token: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=12, max_length=128)
 
@@ -127,3 +128,36 @@ class ShareImportRequest(BaseModel):
 
 class TopicAcceptRequest(BaseModel):
     category_id: int | None = Field(default=None, gt=0, le=MAX_ID)
+
+
+class EmailSignupStart(Input):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class EmailLinkStart(Input):
+    email: str = Field(min_length=3, max_length=254)
+    password: str | None = Field(default=None, min_length=12, max_length=128)
+
+
+class EmailAttemptToken(Input):
+    attempt_token: str = Field(min_length=16, max_length=128)
+
+
+class EmailChangeRequest(Input):
+    attempt_token: str = Field(min_length=16, max_length=128)
+    email: str = Field(min_length=3, max_length=254)
+
+
+class EmailVerifyRequest(Input):
+    attempt_token: str = Field(min_length=16, max_length=128)
+    code: str = Field(min_length=6, max_length=12)
+
+
+class GoogleCredentialRequest(Input):
+    credential: str = Field(min_length=20, max_length=8192)
+
+
+class GoogleConfirmLinkRequest(Input):
+    link_token: str = Field(min_length=16, max_length=128)
+    password: str | None = Field(default=None, min_length=1, max_length=128)

@@ -39,8 +39,39 @@ export interface Profile {
   id: number;
   first_name: string | null;
   username: string | null;
+  email?: string | null;
   timezone?: string | null;
   csrf_token: string;
+}
+export interface AuthConfig {
+  email_auth_enabled: boolean;
+  google_auth_enabled: boolean;
+  google_client_id: string | null;
+  bot_username: string;
+}
+export interface EmailVerificationState {
+  attempt_token: string;
+  masked_email: string;
+  delivery_failed: boolean;
+  detail: string | null;
+  cooldown_seconds: number;
+  expires_in_minutes: number;
+}
+export interface AccountMethods {
+  email: string | null;
+  email_verified: boolean;
+  has_password: boolean;
+  username: string | null;
+  google_connected: boolean;
+  google_email: string | null;
+  telegram_connected: boolean;
+  telegram_username: string | null;
+}
+export interface TelegramLinkInfo {
+  token: string;
+  expires_in_minutes: number;
+  bot_link: string;
+  bot_command: string;
 }
 export interface UpcomingReminder {
   id: number;
@@ -123,6 +154,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly body?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -159,6 +191,7 @@ export async function apiResponse(
         ? details.detail
         : "Request failed. Please try again.",
       response.status,
+      details && typeof details === "object" ? details : undefined,
     );
   }
   return response;

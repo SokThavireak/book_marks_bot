@@ -33,9 +33,15 @@ class Updated(Created):
 class User(Updated, Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
-    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True, default=None)
     username: Mapped[str | None] = mapped_column(String(255))
     first_name: Mapped[str | None] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, default=None)
+    email_verified_at: Mapped[datetime | None] = mapped_column(default=None)
+    email_password_salt: Mapped[bytes | None] = mapped_column(LargeBinary(16), nullable=True, default=None)
+    email_password_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), nullable=True, default=None)
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, default=None)
+    google_email: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
     bot_signed_out: Mapped[bool] = mapped_column(server_default=false())
     language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     timezone: Mapped[str | None] = mapped_column(String(64), default=None)
@@ -44,7 +50,7 @@ class User(Updated, Base):
 class LoginCredential(Created, Base):
     __tablename__ = "login_credentials"
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    username: Mapped[str] = mapped_column(String(32), unique=True)
+    username: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, default=None)
     salt: Mapped[bytes] = mapped_column(LargeBinary(16))
     password_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
 
@@ -220,3 +226,43 @@ class ShareLink(Created, Base):
     include_notes: Mapped[bool] = mapped_column(default=False, server_default=false())
     expires_at: Mapped[datetime] = mapped_column(index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class EmailVerification(Updated, Base):
+    __tablename__ = "email_verifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempt_token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(24))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    code_salt: Mapped[bytes] = mapped_column(LargeBinary(16))
+    code_digest: Mapped[str] = mapped_column(String(64))
+    password_salt: Mapped[bytes | None] = mapped_column(LargeBinary(16), nullable=True, default=None)
+    password_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), nullable=True, default=None)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    last_sent_at: Mapped[datetime]
+    send_count: Mapped[int] = mapped_column(default=1)
+    code_attempts: Mapped[int] = mapped_column(default=0)
+    total_attempts: Mapped[int] = mapped_column(default=0)
+    delivery_failed: Mapped[bool] = mapped_column(default=False, server_default=false())
+    completed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class GoogleLinkChallenge(Created, Base):
+    __tablename__ = "google_link_challenges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    target_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    google_sub: Mapped[str] = mapped_column(String(255))
+    google_email: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    used_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class TelegramLinkToken(Created, Base):
+    __tablename__ = "telegram_link_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    used_at: Mapped[datetime | None] = mapped_column(default=None)

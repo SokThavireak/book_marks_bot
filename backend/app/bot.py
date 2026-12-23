@@ -37,6 +37,7 @@ from telegram.ext import (
 )
 
 from app import (
+    auth_accounts,
     bot_folders,
     bot_i18n,
     bot_library,
@@ -1035,6 +1036,33 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
 
 def process(sender, action, argument, text, hidden_urls):
     with SessionLocal() as db:
+        # Handle dashboard-first Telegram linking before creating any placeholder User row.
+        if (action == "start" and argument.startswith("link_")) or action == "link":
+            raw_token = argument.removeprefix("link_").strip() if action == "start" else argument.strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,40}", raw_token):
+                return Response(
+                    "Invalid Telegram link code. Open Settings → Sign-in methods on the dashboard to generate a fresh link."
+                )
+            return Response(
+                "🔗 Connect this Telegram account to your Smart Bookmark dashboard account?\n\n"
+                "Tap Confirm below to link them. If this Telegram account already belongs to another "
+                "Smart Bookmark account, both accounts will be preserved.",
+                [
+                    [button("✅ Confirm connect", f"tglink:ok:{raw_token}")],
+                    [button("Cancel", "tglink:no")],
+                ],
+            )
+        if action == "tglink:no":
+            return Response("Telegram linking cancelled.")
+        if match := re.fullmatch(r"tglink:ok:([A-Za-z0-9_-]{16,40})", action):
+            ok, msg = auth_accounts.confirm_telegram_link(
+                db,
+                raw_token=match[1],
+                telegram_id=sender.id,
+                username=sender.username,
+                first_name=sender.first_name,
+            )
+            return Response(msg, menu() if ok else None)
         user = service.get_or_create_user(db, sender.id, sender.username, sender.first_name)
         return dispatch(db, user.id, action, argument, text, hidden_urls)
 
@@ -1174,7 +1202,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:", "rm:", "share:", "shview:", "shcopy:", "shsave:", "shsaveall:")
+        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:", "rm:", "share:", "shview:", "shcopy:", "shsave:", "shsaveall:", "tglink:")
     ):
         try:
             await query.edit_message_text(result.text, **options)

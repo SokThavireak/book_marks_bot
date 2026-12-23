@@ -170,3 +170,23 @@ See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTUR
    - Share links use a URL fragment (`/share#<opaque_token>`) so tokens stay out of server access logs, look up frozen snapshots via public `POST /api/v1/shares/lookup` (`Cache-Control: no-store`, no owner info, no later private edits), and expire automatically after 14 days unless revoked earlier. Signed-in recipients on `/share#<token>` can **Save** individual items or **Save all** directly (duplicate-safe, no overwrite) alongside **Copy**, **Back**, and **Save via bot**.
    - Pasting a share URL alone in private bot chat or opening `/start share_<token>` via **Save via bot** shows the shared links with **Copy**, duplicate-safe **Save** / **Save all** (no overwrite), **Back**, and pagination, without ever auto-saving the `/share#...` wrapper URL.
    - The dashboard toolbar also exposes **Batch save** (multiline URLs/text with distinct saved/existing/failed counts and share-link recognition), **Reminders** (per-bookmark **Remind me** with timezone setup, quick/countdown/calendar modes, preview + confirm, reschedule/cancel synced with the bot worker & bell), **Pending topics** (manual accept, folder choice, or skip for pending video reviews), and **Help**.
+
+## Email Signup, Continue with Google & Account Linking (A1–A3)
+
+1. **Migration order:** Apply migrations in order up to `0013_email_google_auth` (`0011_reminders_and_batch_updates` → `0012_share_links` → `0013_email_google_auth`) **before** enabling the provider flags:
+   ```bash
+   PYTHONPATH=backend .venv/Scripts/alembic -c backend/alembic.ini upgrade head
+   ```
+   Existing Telegram accounts, passwords, sessions, bookmarks, reminders, and share links remain intact and working while both flags are off.
+2. **Default-off provider flags & required Vercel environment variables:**
+   - `EMAIL_AUTH_ENABLED` — default `false`. Set `true` only after `0013_email_google_auth` is applied and verified sender credentials are set.
+   - `EMAIL_FROM` — verified sender address (e.g. `Smart Bookmark <no-reply@your-verified-domain.com>`).
+   - `RESEND_API_KEY` — server-side Resend API key for verified-domain email delivery (or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS=true` for SMTP). Never expose provider keys to the frontend.
+   - `AUTH_CODE_SECRET` — high-entropy server-side secret used to HMAC-key 6-digit verification code digests.
+   - `GOOGLE_AUTH_ENABLED` — default `false`. Set `true` only after `0013_email_google_auth` is applied and `GOOGLE_CLIENT_ID` is configured.
+   - `GOOGLE_CLIENT_ID` — Google OAuth 2.0 Web Client ID for Google Identity Services ID-token verification (`aud`).
+3. **Google Cloud Console setup:**
+   - Add `https://bookmarksbot-alpha.vercel.app` (and `http://localhost:8000` / `http://localhost:5173` for local dev) under **Authorized JavaScript origins** for the OAuth Web Client ID. No Gmail API scopes are requested or required.
+4. **Account linking (Settings → Sign-in methods):**
+   - Existing Telegram users can add a verified email + password or connect Google while preserving their internal user ID and all saved data.
+   - Dashboard-first email/Google users can connect Telegram via a 10-minute single-use link confirmed in the bot; if the Telegram account already belongs to another account, both accounts are preserved with no data overwritten.

@@ -63,6 +63,7 @@ import {
   ShareSelectedDialog,
   TopicsDialog,
 } from "./ParityDialogs";
+import { SignInMethods } from "./SignInMethods";
 import { Dialog, Logo, useDebounce } from "./common";
 import { Card } from "./Card";
 import { FolderNavigation, Subfolders } from "./CategoryNavigation";
@@ -1153,6 +1154,7 @@ export function Dashboard({
               ))}
             </div>
           )}
+          <SignInMethods onNotify={setToast} />
           <div className="actions" style={{ flexWrap: "wrap", marginTop: 12 }}>
             <button onClick={() => setDark(!dark)}>
               {dark ? <Sun size={16} /> : <Moon size={16} />}Use{" "}
