@@ -657,7 +657,35 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
     if match := re.fullmatch(r"rm:pick:([1-9][0-9]{0,17}):(1h|tm)", action):
         text, rows = bot_reminders.confirmation_response(db, uid, int(match[1]), match[2])
         return Response(text, rows)
-    if match := re.fullmatch(r"rm:tz:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6}):(.{1,64})", action):
+    if match := re.fullmatch(r"rm:dt:([1-9][0-9]{0,17})", action):
+        text, rows = bot_reminders.dt_entry_response(db, uid, int(match[1]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dty:([1-9][0-9]{0,17}):([0-9]{4})", action):
+        text, rows = bot_reminders.dt_year_response(db, uid, int(match[1]), int(match[2]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dtm:([1-9][0-9]{0,17}):([0-9]{4})", action):
+        text, rows = bot_reminders.dt_month_response(db, uid, int(match[1]), int(match[2]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dtd:([1-9][0-9]{0,17}):([0-9]{4}):([0-9]{1,2})", action):
+        text, rows = bot_reminders.dt_day_response(db, uid, int(match[1]), int(match[2]), int(match[3]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dth:([1-9][0-9]{0,17}):([0-9]{8})", action):
+        text, rows = bot_reminders.dt_hour_response(db, uid, int(match[1]), match[2])
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dtn:([1-9][0-9]{0,17}):([0-9]{8}):([0-9]{1,2})", action):
+        text, rows = bot_reminders.dt_minute_response(db, uid, int(match[1]), match[2], int(match[3]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dtnr:([1-9][0-9]{0,17}):([0-9]{8}):([0-9]{1,2}):([0-5])", action):
+        text, rows = bot_reminders.dt_minute_range_response(
+            db, uid, int(match[1]), match[2], int(match[3]), int(match[4])
+        )
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:dtok:([1-9][0-9]{0,17}):([0-9]{12})(?::([01]))?", action):
+        text, rows = bot_reminders.dt_confirm_response(
+            db, uid, int(match[1]), match[2], int(match[3] or 0)
+        )
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:tz:([1-9][0-9]{0,17}):(1h|tm|dt|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6}):(.{1,64})", action):
         item_id, choice, raw_tz = int(match[1]), match[2], match[3]
         if raw_tz.isdigit() and 0 <= int(raw_tz) < len(bot_reminders.QUICK_TIMEZONES):
             raw_tz = bot_reminders.QUICK_TIMEZONES[int(raw_tz)][0]
@@ -666,16 +694,18 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             return Response("Unrecognized timezone. Please try again.")
         user.timezone = parsed[0]
         db.commit()
-        if choice.startswith("c:"):
+        if choice == "dt":
+            text, rows = bot_reminders.dt_year_response(db, uid, item_id)
+        elif choice.startswith("c:"):
             text, rows = bot_reminders.custom_menu_response(db, uid, item_id, choice[2:])
         else:
             text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
         return Response(text, rows)
-    if match := re.fullmatch(r"rm:tzask:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+    if match := re.fullmatch(r"rm:tzask:([1-9][0-9]{0,17}):(1h|tm|dt|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
         item_id, choice = int(match[1]), match[2]
         service.get_bookmark(db, uid, item_id)
         return Response(bot_reminders.timezone_prompt_response(item_id, choice), force_reply=True)
-    if match := re.fullmatch(r"rm:tzreply:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+    if match := re.fullmatch(r"rm:tzreply:([1-9][0-9]{0,17}):(1h|tm|dt|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
         item_id, choice = int(match[1]), match[2]
         parsed = bot_reminders.parse_timezone(argument)
         if parsed is None:
@@ -687,7 +717,9 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             )
         user.timezone = parsed[0]
         db.commit()
-        if choice.startswith("c:"):
+        if choice == "dt":
+            text, rows = bot_reminders.dt_year_response(db, uid, item_id)
+        elif choice.startswith("c:"):
             text, rows = bot_reminders.custom_menu_response(db, uid, item_id, choice[2:])
         else:
             text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)

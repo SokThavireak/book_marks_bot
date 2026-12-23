@@ -34,6 +34,7 @@ UNITS = (
 )
 UNIT_BY_CODE = {u[0]: u for u in UNITS}
 UNIT_BY_SINGULAR = {u[1]: u[0] for u in UNITS}
+MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 ZERO_SPEC = "y0m0d0h0n0"
 MAX_TOTAL_DAYS = 3653  # ~10 years upper bound
 QUICK_TIMEZONES = (
@@ -194,6 +195,8 @@ def timezone_prompt_response(bookmark_id: int, choice: str, error: str = "") -> 
         label = "In 1 hour"
     elif choice == "tm":
         label = "Tomorrow morning"
+    elif choice == "dt":
+        label = "Select date & time"
     elif choice.startswith("c:"):
         values = parse_offset_spec(choice[2:]) or parse_offset_spec(ZERO_SPEC)
         label = format_offset_summary(values) or "none"
@@ -217,6 +220,8 @@ def parse_timezone_prompt_reply(prompt: str) -> tuple[int, str] | None:
             return bookmark_id, "1h"
         if label == "Tomorrow morning":
             return bookmark_id, "tm"
+        if label == "Select date & time":
+            return bookmark_id, "dt"
         return bookmark_id, f"c:{format_offset_spec(parse_offset_summary(label))}"
     if line.startswith("Reminder #"):
         spec = line.removeprefix("Reminder #")
@@ -423,6 +428,9 @@ def menu_response(db, uid: int, bookmark_id: int):
             Button("Hr", callback_data=f"rm:unit:{bookmark_id}:h:{ZERO_SPEC}"),
             Button("Min", callback_data=f"rm:unit:{bookmark_id}:n:{ZERO_SPEC}"),
         ],
+        [
+            Button("📅 Select date & time", callback_data=f"rm:dt:{bookmark_id}"),
+        ],
     ]
     if current is not None:
         when = format_local_time(current.remind_at, tz_name or "UTC")
@@ -444,6 +452,380 @@ def timezone_picker(bookmark_id: int, choice: str):
         "Set your timezone once so reminders use your local time:",
         rows,
     )
+
+
+def _format_utc_offset(dt: datetime) -> str:
+    offset = dt.utcoffset()
+    if offset is None:
+        return "UTC"
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    hours, minutes = divmod(abs(total_minutes), 60)
+    return f"UTC{sign}{hours:02d}:{minutes:02d}"
+
+
+def _format_hour_12(hour: int) -> str:
+    suffix = "AM" if hour < 12 else "PM"
+    h12 = hour % 12 or 12
+    return f"{h12} {suffix}"
+
+
+def resolve_local_datetime(
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    tz_name: str,
+    *,
+    fold: int = 0,
+    now_utc: datetime | None = None,
+):
+    """Validate and resolve a local wall-clock date/time in tz_name.
+
+    Returns (utc_naive, local_dt, is_ambiguous, error_message).
+    """
+    if not (1 <= month <= 12) or not (0 <= hour <= 23) or not (0 <= minute <= 59):
+        return None, None, False, "That date or time is invalid."
+    try:
+        max_day = calendar.monthrange(year, month)[1]
+    except ValueError:
+        return None, None, False, "That year or month is invalid."
+    if not (1 <= day <= max_day):
+        return None, None, False, f"{MONTH_NAMES[month - 1]} {year} only has {max_day} days."
+
+    parsed = parse_timezone(tz_name)
+    tz = parsed[1] if parsed else UTC
+    label = parsed[0] if parsed else "UTC"
+
+    dt0 = datetime(year, month, day, hour, minute, 0, tzinfo=tz, fold=0)
+    dt1 = datetime(year, month, day, hour, minute, 0, tzinfo=tz, fold=1)
+    utc0 = dt0.astimezone(UTC)
+    utc1 = dt1.astimezone(UTC)
+    rt0 = utc0.astimezone(tz)
+    rt1 = utc1.astimezone(tz)
+    want = (year, month, day, hour, minute)
+    exists0 = (rt0.year, rt0.month, rt0.day, rt0.hour, rt0.minute) == want
+    exists1 = (rt1.year, rt1.month, rt1.day, rt1.hour, rt1.minute) == want
+    if not exists0 and not exists1:
+        return (
+            None,
+            None,
+            False,
+            f"That local time does not exist in {label} because clocks spring forward for Daylight Saving Time. Choose another time.",
+        )
+
+    is_ambiguous = utc0 != utc1
+    chosen_fold = 1 if (is_ambiguous and fold == 1) else 0
+    local_dt = dt1 if chosen_fold == 1 else dt0
+    utc_dt = (utc1 if chosen_fold == 1 else utc0).replace(tzinfo=None, microsecond=0)
+    current = (now_utc or utcnow()).replace(tzinfo=None, microsecond=0)
+    if utc_dt <= current:
+        return None, local_dt, is_ambiguous, "That date and time is in the past. Please choose a future time."
+    if utc_dt - current > timedelta(days=MAX_TOTAL_DAYS):
+        return None, local_dt, is_ambiguous, "Reminder cannot be more than 10 years in the future."
+    return utc_dt, local_dt, is_ambiguous, None
+
+
+def dt_entry_response(db, uid: int, bookmark_id: int, *, now_utc: datetime | None = None):
+    service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+
+
+def dt_year_response(db, uid: int, bookmark_id: int, base_year: int | None = None, *, now_utc: datetime | None = None):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed = parse_timezone(user.timezone)
+    tz = parsed[1] if parsed else UTC
+    label = parsed[0] if parsed else "UTC"
+    local_now = (now_utc or utcnow()).replace(tzinfo=UTC).astimezone(tz)
+    min_year = local_now.year
+    max_year = local_now.year + 10
+    start = min_year if base_year is None else max(min_year, min(base_year, max_year))
+    years = list(range(start, min(start + 4, max_year + 1)))
+    rows = [
+        [Button(str(y), callback_data=f"rm:dtm:{bookmark_id}:{y}") for y in years[i : i + 2]]
+        for i in range(0, len(years), 2)
+    ]
+    nav = []
+    if start > min_year:
+        nav.append(Button("◀ Prev years", callback_data=f"rm:dty:{bookmark_id}:{max(min_year, start - 4)}"))
+    if start + 4 <= max_year:
+        nav.append(Button("Next years ▶", callback_data=f"rm:dty:{bookmark_id}:{start + 4}"))
+    if nav:
+        rows.append(nav)
+    rows.append([Button("Cancel", callback_data=f"rm:menu:{bookmark_id}")])
+    return (
+        f"📅 Select date & time ({label})\n{item['title'][:120]}\n\nStep 1 of 5: Choose a year.",
+        rows,
+    )
+
+
+def dt_month_response(db, uid: int, bookmark_id: int, year: int, *, now_utc: datetime | None = None):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed = parse_timezone(user.timezone)
+    tz = parsed[1] if parsed else UTC
+    label = parsed[0] if parsed else "UTC"
+    local_now = (now_utc or utcnow()).replace(tzinfo=UTC).astimezone(tz)
+    if year < local_now.year or year > local_now.year + 10:
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    start_month = local_now.month if year == local_now.year else 1
+    months = list(range(start_month, 13))
+    rows = [
+        [
+            Button(MONTH_NAMES[m - 1], callback_data=f"rm:dtd:{bookmark_id}:{year}:{m:02d}")
+            for m in months[i : i + 3]
+        ]
+        for i in range(0, len(months), 3)
+    ]
+    rows.append(
+        [
+            Button("Back", callback_data=f"rm:dty:{bookmark_id}:{year}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ]
+    )
+    return (
+        f"📅 Select date & time ({label})\n{item['title'][:120]}\n\nSelected year: {year}\nStep 2 of 5: Choose a month.",
+        rows,
+    )
+
+
+def dt_day_response(db, uid: int, bookmark_id: int, year: int, month: int, *, now_utc: datetime | None = None):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed = parse_timezone(user.timezone)
+    tz = parsed[1] if parsed else UTC
+    label = parsed[0] if parsed else "UTC"
+    local_now = (now_utc or utcnow()).replace(tzinfo=UTC).astimezone(tz)
+    if not (1 <= month <= 12) or year < local_now.year or year > local_now.year + 10:
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    if year == local_now.year and month < local_now.month:
+        return dt_month_response(db, uid, bookmark_id, year, now_utc=now_utc)
+    max_day = calendar.monthrange(year, month)[1]
+    start_day = local_now.day if (year == local_now.year and month == local_now.month) else 1
+    days = list(range(start_day, max_day + 1))
+    rows = [
+        [
+            Button(str(d), callback_data=f"rm:dth:{bookmark_id}:{year:04d}{month:02d}{d:02d}")
+            for d in days[i : i + 7]
+        ]
+        for i in range(0, len(days), 7)
+    ]
+    rows.append(
+        [
+            Button("Back", callback_data=f"rm:dtm:{bookmark_id}:{year}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ]
+    )
+    return (
+        f"📅 Select date & time ({label})\n{item['title'][:120]}\n\nSelected: {MONTH_NAMES[month - 1]} {year}\nStep 3 of 5: Choose a day.",
+        rows,
+    )
+
+
+def _parse_ymd(ymd: str) -> tuple[int, int, int] | None:
+    if not re.fullmatch(r"\d{8}", ymd or ""):
+        return None
+    y, m, d = int(ymd[:4]), int(ymd[4:6]), int(ymd[6:8])
+    if not (1 <= m <= 12):
+        return None
+    if not (1 <= d <= calendar.monthrange(y, m)[1]):
+        return None
+    return y, m, d
+
+
+def dt_hour_response(db, uid: int, bookmark_id: int, ymd: str, *, now_utc: datetime | None = None):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed_ymd = _parse_ymd(ymd)
+    if parsed_ymd is None:
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    year, month, day = parsed_ymd
+    parsed = parse_timezone(user.timezone)
+    label = parsed[0] if parsed else "UTC"
+    rows = [
+        [
+            Button(_format_hour_12(h), callback_data=f"rm:dtn:{bookmark_id}:{ymd}:{h:02d}")
+            for h in range(row_start, row_start + 4)
+        ]
+        for row_start in range(0, 24, 4)
+    ]
+    rows.append(
+        [
+            Button("Back", callback_data=f"rm:dtd:{bookmark_id}:{year}:{month:02d}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ]
+    )
+    return (
+        (
+            f"📅 Select date & time ({label})\n{item['title'][:120]}\n\n"
+            f"Selected date: {MONTH_NAMES[month - 1]} {day}, {year}\n"
+            "Step 4 of 5: Choose an hour (AM/PM)."
+        ),
+        rows,
+    )
+
+
+def dt_minute_response(db, uid: int, bookmark_id: int, ymd: str, hour: int, *, now_utc: datetime | None = None):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed_ymd = _parse_ymd(ymd)
+    if parsed_ymd is None or not (0 <= hour <= 23):
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    year, month, day = parsed_ymd
+    parsed = parse_timezone(user.timezone)
+    label = parsed[0] if parsed else "UTC"
+    rows = [
+        [
+            Button(f":{m:02d}", callback_data=f"rm:dtok:{bookmark_id}:{ymd}{hour:02d}{m:02d}")
+            for m in (0, 15, 30, 45)
+        ],
+        [
+            Button("00–09", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:0"),
+            Button("10–19", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:1"),
+            Button("20–29", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:2"),
+        ],
+        [
+            Button("30–39", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:3"),
+            Button("40–49", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:4"),
+            Button("50–59", callback_data=f"rm:dtnr:{bookmark_id}:{ymd}:{hour:02d}:5"),
+        ],
+        [
+            Button("Back", callback_data=f"rm:dth:{bookmark_id}:{ymd}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ],
+    ]
+    return (
+        (
+            f"📅 Select date & time ({label})\n{item['title'][:120]}\n\n"
+            f"Selected: {MONTH_NAMES[month - 1]} {day}, {year} · {_format_hour_12(hour)}\n"
+            "Step 5 of 5: Choose a minute (or pick a range for any minute 00–59)."
+        ),
+        rows,
+    )
+
+
+def dt_minute_range_response(
+    db, uid: int, bookmark_id: int, ymd: str, hour: int, tens: int, *, now_utc: datetime | None = None
+):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    parsed_ymd = _parse_ymd(ymd)
+    if parsed_ymd is None or not (0 <= hour <= 23) or not (0 <= tens <= 5):
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    year, month, day = parsed_ymd
+    parsed = parse_timezone(user.timezone)
+    label = parsed[0] if parsed else "UTC"
+    start = tens * 10
+    rows = [
+        [
+            Button(f":{m:02d}", callback_data=f"rm:dtok:{bookmark_id}:{ymd}{hour:02d}{m:02d}")
+            for m in range(start, start + 5)
+        ],
+        [
+            Button(f":{m:02d}", callback_data=f"rm:dtok:{bookmark_id}:{ymd}{hour:02d}{m:02d}")
+            for m in range(start + 5, start + 10)
+        ],
+        [
+            Button("Back", callback_data=f"rm:dtn:{bookmark_id}:{ymd}:{hour:02d}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ],
+    ]
+    return (
+        (
+            f"📅 Select date & time ({label})\n{item['title'][:120]}\n\n"
+            f"Selected: {MONTH_NAMES[month - 1]} {day}, {year} · {_format_hour_12(hour)}\n"
+            f"Choose exact minute ({start:02d}–{start + 9:02d}):"
+        ),
+        rows,
+    )
+
+
+def dt_confirm_response(
+    db, uid: int, bookmark_id: int, stamp: str, fold: int = 0, *, now_utc: datetime | None = None
+):
+    item = service.get_bookmark(db, uid, bookmark_id)
+    user = db.get(User, uid)
+    if not user or not user.timezone:
+        return timezone_picker(bookmark_id, "dt")
+    if not re.fullmatch(r"\d{12}", stamp or ""):
+        return dt_year_response(db, uid, bookmark_id, now_utc=now_utc)
+    year, month, day, hour, minute = (
+        int(stamp[0:4]),
+        int(stamp[4:6]),
+        int(stamp[6:8]),
+        int(stamp[8:10]),
+        int(stamp[10:12]),
+    )
+    ymd = stamp[:8]
+    utc_naive, local_dt, is_ambiguous, err = resolve_local_datetime(
+        year, month, day, hour, minute, user.timezone, fold=fold, now_utc=now_utc
+    )
+    if err is not None:
+        edit_rows = [
+            [
+                Button("Edit time", callback_data=f"rm:dth:{bookmark_id}:{ymd}")
+                if _parse_ymd(ymd) is not None
+                else Button("Edit year", callback_data=f"rm:dty:{bookmark_id}:{year}"),
+                Button("Edit date", callback_data=f"rm:dtd:{bookmark_id}:{year}:{month:02d}")
+                if (1 <= month <= 12)
+                else Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+            ],
+            [Button("Cancel", callback_data=f"rm:menu:{bookmark_id}")],
+        ]
+        return f"⏰ Select date & time\n{item['title'][:120]}\n\n⚠️ {err}", edit_rows
+
+    epoch = int(utc_naive.replace(tzinfo=UTC).timestamp())
+    parsed = parse_timezone(user.timezone)
+    tz_label = parsed[0] if parsed else "UTC"
+    when = local_dt.strftime("%a, %b %d, %Y at %I:%M %p") + f" ({tz_label})"
+    lines = [
+        "⏰ Confirm reminder (Date & time)",
+        "",
+        item["title"][:120],
+        f"📅 {when}",
+    ]
+    rows = [[Button("✅ Confirm reminder", callback_data=f"rm:confirm:{bookmark_id}:{epoch}")]]
+    if is_ambiguous:
+        offset_str = _format_utc_offset(local_dt)
+        tz_abbr = local_dt.tzname() or offset_str
+        which = "2nd occurrence" if fold == 1 else "1st occurrence"
+        alt_fold = 0 if fold == 1 else 1
+        alt_label = "Use 1st occurrence (DST)" if alt_fold == 0 else "Use 2nd occurrence (Standard)"
+        lines.append(
+            f"\nℹ️ Note: Because clocks fall back for Daylight Saving Time, this local time occurs twice. "
+            f"Using {which} ({tz_abbr}, {offset_str})."
+        )
+        rows.append([Button(alt_label, callback_data=f"rm:dtok:{bookmark_id}:{stamp}:{alt_fold}")])
+    rows.append(
+        [
+            Button("Edit date", callback_data=f"rm:dtd:{bookmark_id}:{year}:{month:02d}"),
+            Button("Edit time", callback_data=f"rm:dth:{bookmark_id}:{ymd}"),
+        ]
+    )
+    rows.append(
+        [
+            Button("Edit year", callback_data=f"rm:dty:{bookmark_id}:{year}"),
+            Button("Cancel", callback_data=f"rm:menu:{bookmark_id}"),
+        ]
+    )
+    return "\n".join(lines), rows
 
 
 def confirmation_response(db, uid: int, bookmark_id: int, choice: str, *, now_utc: datetime | None = None):

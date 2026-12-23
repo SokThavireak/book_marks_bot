@@ -667,3 +667,214 @@ def test_f1_due_notifications_api_owner_only_and_includes_failed(env, monkeypatc
     assert bob_client.post("/api/v1/auth/login", json={"username": "bob", "password": PASSWORD}).status_code == 200
     bob_titles = {item["title"] for item in bob_client.get("/api/v1/notifications/reminders").json()["items"]}
     assert bob_titles == {"Bob Due"}
+
+
+def test_f1_select_datetime_flow_frozen_clock_exact_minute_navigation_and_confirm(env, monkeypatch):
+    from datetime import datetime
+
+    # Frozen clock: 2026-12-23 03:59 UTC == 2026-12-23 10:59 AM UTC+07:00
+    frozen = datetime(2026, 12, 23, 3, 59, 0)
+    monkeypatch.setattr(bot_reminders, "utcnow", lambda: frozen)
+
+    reply, _ = send("https://docs.python.org/3/library/datetime.html", user=101)
+    remind_cb = next(
+        b.callback_data
+        for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if b.text == "⏰ Remind me"
+    )
+    item_id = int(remind_cb.split(":")[2])
+
+    # Menu retains shortcuts + countdown units + separate Select date & time button
+    menu_call, _ = send(callback=remind_cb, user=101)
+    menu_map = {
+        b.text: b.callback_data
+        for row in menu_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    for label in ("In 1 hour", "Tomorrow morning", "Year", "Month", "Day", "Hr", "Min", "📅 Select date & time"):
+        assert label in menu_map
+
+    # First tap with no saved timezone onboards timezone
+    tz_call, _ = send(callback=menu_map["📅 Select date & time"], user=101)
+    assert "timezone" in tz_call.await_args.args[0].lower()
+    yr_call, _ = send(callback=f"rm:tz:{item_id}:dt:UTC+07:00", user=101)
+    yr_map = {
+        b.text: b.callback_data
+        for row in yr_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "2026" in yr_map and "Next years ▶" in yr_map
+
+    # Year navigation forward and back
+    next_yr_call, _ = send(callback=yr_map["Next years ▶"], user=101)
+    next_yr_map = {
+        b.text: b.callback_data
+        for row in next_yr_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "2030" in next_yr_map and "◀ Prev years" in next_yr_map
+    back_yr_call, _ = send(callback=next_yr_map["◀ Prev years"], user=101)
+    assert "2026" in {
+        b.text for row in back_yr_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row
+    }
+
+    # Pick 2026 -> only Dec available (past months omitted)
+    mon_call, _ = send(callback=f"rm:dtm:{item_id}:2026", user=101)
+    mon_labels = [b.text for row in mon_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert "Dec" in mon_labels and "Jan" not in mon_labels
+
+    # Valid leap/non-leap day counts in day picker
+    feb27_call, _ = send(callback=f"rm:dtd:{item_id}:2027:02", user=101)
+    feb27_days = {b.text for row in feb27_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert "28" in feb27_days and "29" not in feb27_days
+    feb28_call, _ = send(callback=f"rm:dtd:{item_id}:2028:02", user=101)
+    feb28_days = {b.text for row in feb28_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert "29" in feb28_days
+
+    # Pick Dec 24 2026 -> Hour (AM/PM) -> Minute (exact 07 via 00-09 range)
+    day_call, _ = send(callback=f"rm:dtd:{item_id}:2026:12", user=101)
+    day_labels = {b.text for row in day_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert "23" in day_labels and "24" in day_labels and "22" not in day_labels
+
+    hr_call, _ = send(callback=f"rm:dth:{item_id}:20261224", user=101)
+    hr_map = {b.text: b.callback_data for row in hr_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert "9 AM" in hr_map and "9 PM" in hr_map
+
+    min_call, _ = send(callback=hr_map["9 AM"], user=101)
+    min_map = {b.text: b.callback_data for row in min_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert ":00" in min_map and "00–09" in min_map and "50–59" in min_map
+
+    range_call, _ = send(callback=min_map["00–09"], user=101)
+    range_map = {b.text: b.callback_data for row in range_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert ":07" in range_map
+
+    # Exact local preview before confirmation; nothing scheduled yet
+    c07_call, _ = send(callback=range_map[":07"], user=101)
+    assert "Thu, Dec 24, 2026 at 09:07 AM (UTC+07:00)" in c07_call.await_args.args[0]
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        assert db.scalars(select(BookmarkReminder).where(BookmarkReminder.user_id == uid)).all() == []
+
+    # Edit to 9:00 AM and confirm
+    c00_call, _ = send(callback=min_map[":00"], user=101)
+    assert "Thu, Dec 24, 2026 at 09:00 AM (UTC+07:00)" in c00_call.await_args.args[0]
+    confirm_cb = next(
+        b.callback_data
+        for row in c00_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if b.text == "✅ Confirm reminder"
+    )
+    ok_call, _ = send(callback=confirm_cb, user=101)
+    assert "Reminder set for Thu, Dec 24, 2026 at 09:00 AM (UTC+07:00)" in ok_call.await_args.args[0]
+
+    # Verify persistent UTC storage (09:00 UTC+7 == 02:00 UTC) and worker + dashboard notification
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        row = db.scalar(select(BookmarkReminder).where(BookmarkReminder.user_id == uid))
+        assert row is not None and row.remind_at == datetime(2026, 12, 24, 2, 0, 0)
+        due = bot_reminders.list_due_notifications(db, uid, now_utc=datetime(2026, 12, 24, 2, 0, 1))
+        assert len(due) == 1 and due[0]["bookmark_id"] == item_id
+
+
+def test_f1_select_datetime_validation_dst_callbacks_and_owner_checks(env, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    frozen = datetime(2026, 1, 15, 12, 0, 0)
+    monkeypatch.setattr(bot_reminders, "utcnow", lambda: frozen)
+
+    reply, _ = send("https://example.org/dst-check", user=101)
+    item_id = int(
+        next(
+            b.callback_data
+            for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+            for b in row
+            if b.text == "⏰ Remind me"
+        ).split(":")[2]
+    )
+    with env() as db:
+        u = service.get_or_create_user(db, 101)
+        u.timezone = "UTC"
+        db.commit()
+
+    # Invalid calendar date (Feb 29, 2027) rejected without confirm button
+    inv_call, _ = send(callback=f"rm:dtok:{item_id}:202702290900", user=101)
+    assert "28 days" in inv_call.await_args.args[0]
+    inv_cbs = [b.callback_data for row in inv_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert not any((c or "").startswith("rm:confirm:") for c in inv_cbs)
+
+    # Past time rejected without confirm button
+    past_call, _ = send(callback=f"rm:dtok:{item_id}:202601151000", user=101)
+    assert "in the past" in past_call.await_args.args[0].lower()
+    past_cbs = [b.callback_data for row in past_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert not any((c or "").startswith("rm:confirm:") for c in past_cbs)
+
+    # DST spring-forward nonexistent & fall-back ambiguous handling (when IANA tzdata is available)
+    try:
+        ZoneInfo("America/New_York")
+        has_ny = True
+    except ZoneInfoNotFoundError:
+        has_ny = False
+    if has_ny:
+        with env() as db:
+            u = service.get_or_create_user(db, 101)
+            u.timezone = "America/New_York"
+            db.commit()
+
+        # Nonexistent DST time: 2026-03-08 02:30 in America/New_York
+        gap_call, _ = send(callback=f"rm:dtok:{item_id}:202603080230", user=101)
+        assert "does not exist" in gap_call.await_args.args[0].lower()
+        gap_cbs = [b.callback_data for row in gap_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        assert not any((c or "").startswith("rm:confirm:") for c in gap_cbs)
+
+        # Ambiguous DST time: 2026-11-01 01:30 in America/New_York (occurs twice: EDT & EST)
+        amb0_call, _ = send(callback=f"rm:dtok:{item_id}:202611010130:0", user=101)
+        amb0_text = amb0_call.await_args.args[0]
+        assert "occurs twice" in amb0_text.lower() and "1st occurrence" in amb0_text.lower()
+        amb0_confirm = next(
+            b.callback_data
+            for row in amb0_call.await_args.kwargs["reply_markup"].inline_keyboard
+            for b in row
+            if (b.callback_data or "").startswith("rm:confirm:")
+        )
+        amb1_call, _ = send(callback=f"rm:dtok:{item_id}:202611010130:1", user=101)
+        amb1_text = amb1_call.await_args.args[0]
+        assert "2nd occurrence" in amb1_text.lower()
+        amb1_confirm = next(
+            b.callback_data
+            for row in amb1_call.await_args.kwargs["reply_markup"].inline_keyboard
+            for b in row
+            if (b.callback_data or "").startswith("rm:confirm:")
+        )
+        # 2nd occurrence is exactly 3600 seconds after 1st occurrence
+        assert int(amb1_confirm.split(":")[3]) - int(amb0_confirm.split(":")[3]) == 3600
+
+    # Callback length <= 64 bytes even with 18-digit bookmark ID
+    max_id = 999999999999999999
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        orig_get = service.get_bookmark
+        monkeypatch.setattr(
+            service, "get_bookmark", lambda _db, _uid, _bid: {"id": max_id, "title": "Long ID Bookmark"}
+        )
+        try:
+            for fn in (
+                lambda: bot_reminders.dt_year_response(db, uid, max_id, 2026, now_utc=frozen),
+                lambda: bot_reminders.dt_month_response(db, uid, max_id, 2026, now_utc=frozen),
+                lambda: bot_reminders.dt_day_response(db, uid, max_id, 2026, 12, now_utc=frozen),
+                lambda: bot_reminders.dt_hour_response(db, uid, max_id, "20261224", now_utc=frozen),
+                lambda: bot_reminders.dt_minute_response(db, uid, max_id, "20261224", 9, now_utc=frozen),
+                lambda: bot_reminders.dt_minute_range_response(db, uid, max_id, "20261224", 9, 0, now_utc=frozen),
+                lambda: bot_reminders.dt_confirm_response(db, uid, max_id, "202612240900", 0, now_utc=frozen),
+            ):
+                _, rows = fn()
+                for row in rows:
+                    for b in row:
+                        assert len((b.callback_data or "").encode("utf-8")) <= 64
+        finally:
+            monkeypatch.setattr(service, "get_bookmark", orig_get)
+
+    # Owner check: Bob (202) cannot access Alice's bookmark via date/time picker
+    bob_call, _ = send(callback=f"rm:dt:{item_id}", user=202)
+    assert "unavailable" in bob_call.await_args.args[0].lower()
