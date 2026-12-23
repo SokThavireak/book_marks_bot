@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, bot_reminders, page_metadata, schemas, service, video_reader, webhook
+from . import auth, bot_reminders, bot_share, page_metadata, schemas, service, video_reader, webhook
 from .db import SessionLocal
 from .models import LoginCredential, User
 
@@ -367,6 +367,23 @@ def reminder_notifications(db: DB, session: Current):
     return {"items": bot_reminders.list_due_notifications(db, session.user_id)}
 
 
+@api.post("/shares/lookup")
+def lookup_share(payload: schemas.ShareLookup, db: DB):
+    found = bot_share.lookup_share_by_token(db, payload.token)
+    if found is None:
+        raise HTTPException(404, "This shared link is unavailable or has expired.")
+    bot_username = (
+        os.getenv("TELEGRAM_BOT_USERNAME")
+        or os.getenv("VITE_TELEGRAM_BOT_USERNAME")
+        or "ThavireakBookmarkBot"
+    ).lstrip("@").strip() or "ThavireakBookmarkBot"
+    return {
+        "items": found["items"],
+        "expires_at": found["expires_at"],
+        "bot_username": bot_username,
+    }
+
+
 @app.get("/health")
 def health(db: DB):
     db.execute(text("SELECT 1"))
@@ -380,6 +397,7 @@ if assets.is_dir():
 
     @app.get(TELEGRAM_PAGE, include_in_schema=False)
     @app.get("/login", include_in_schema=False)
+    @app.get("/share", include_in_schema=False)
     def dashboard_page():
         return FileResponse(assets / "index.html")
 

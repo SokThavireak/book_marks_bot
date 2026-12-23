@@ -55,6 +55,16 @@ export interface ReminderNotification {
   remind_at: string;
   status: string;
 }
+export interface SharedItem {
+  title: string;
+  url: string;
+  note?: string;
+}
+export interface SharedBundle {
+  items: SharedItem[];
+  expires_at: string;
+  bot_username: string | null;
+}
 
 let csrf = "";
 let accountId: number | undefined;
@@ -198,4 +208,13 @@ export function saveReminderMarkers(
   } catch {
     // Ignore storage quota or private-mode errors.
   }
+}
+export function shareBotDeepLink(
+  botUsername: string | null | undefined,
+  token: string,
+): string | undefined {
+  const cleanUser = (botUsername ?? "").replace(/^@/, "").trim();
+  const cleanToken = token.trim();
+  if (!cleanUser || !/^[A-Za-z0-9_-]{16,80}$/.test(cleanToken)) return;
+  return `https://t.me/${encodeURIComponent(cleanUser)}?start=share_${encodeURIComponent(cleanToken)}`;
 }

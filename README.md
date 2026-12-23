@@ -148,7 +148,7 @@ See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTUR
 
 ## Reminders, Migrations & Worker Startup
 
-1. **Apply database migrations** (includes `0011_reminders_and_batch_updates` for `users.timezone`, `reminders`, `processed_updates`, and `share_drafts`):
+1. **Apply database migrations** (includes `0011_reminders_and_batch_updates` and `0012_share_links` for `users.timezone`, `reminders`, `processed_updates`, `share_drafts`, and `share_links`):
    ```bash
    PYTHONPATH=backend .venv/Scripts/alembic -c backend/alembic.ini upgrade head
    ```
@@ -165,3 +165,7 @@ See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTUR
 4. **Custom reminder offsets, absolute date & time picker, and dashboard notifications**:
    - In Telegram, **Remind me** offers **In 1 hour**, **Tomorrow morning**, custom countdown **Year / Month / Day / Hr / Min** units (cumulative across units, with per-unit **Edit / Cancel / Back**, end-of-month calendar clamping, timezone onboarding, and explicit confirmation), and **Select date & time** (step-by-step inline calendar picker for year, month, valid day, AM/PM hour, and any minute 00–59 with DST validation and explicit local confirmation).
    - On the dashboard, the toolbar bell polls owner-only due reminders (`GET /api/v1/notifications/reminders`, including scheduled, sent, and failed due deliveries) automatically and on tab return. Dismiss/read state is stored per account in browser `localStorage` (`reminders_read_u<user_id>`) keyed by reminder ID and due timestamp so dismissing never cancels queued Telegram delivery.
+5. **Shareable bookmark links (F3 extension)**:
+   - From `/bookmarks` → **Share selected** → **Preview**, users can still **Confirm & send** directly to private chat, or choose **Create share link** (with an explicit anyone-with-link warning, notes off by default, preview revalidation, and owner **Revoke share link** control).
+   - Share links use a URL fragment (`/share#<opaque_token>`) so tokens stay out of server access logs, look up frozen snapshots via public `POST /api/v1/shares/lookup` (`Cache-Control: no-store`, no owner info, no later private edits), and expire automatically after 14 days unless revoked earlier.
+   - Pasting a share URL alone in private bot chat or opening `/start share_<token>` via the public view's **Save via bot** button shows the shared links with **Copy**, duplicate-safe **Save** / **Save all** (no overwrite), **Back**, and pagination, without ever auto-saving the `/share#...` wrapper URL.

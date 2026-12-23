@@ -7,6 +7,7 @@ import {
   readReminderMarkers,
   reminderMarkerKey,
   saveReminderMarkers,
+  shareBotDeepLink,
 } from "./api";
 it("retains uncategorized, favorite and escaped search when paging", () => {
   const query = new URLSearchParams(
@@ -77,4 +78,12 @@ it("isolates reminder read markers per account and tracks id + remind_at", () =>
   expect(readReminderMarkers(1, storage).has(reminderMarkerKey(first))).toBe(true);
   expect(readReminderMarkers(1, storage).has(reminderMarkerKey(rescheduled))).toBe(false);
   expect(readReminderMarkers(2, storage).has(reminderMarkerKey(first))).toBe(false);
+});
+
+it("builds Telegram deep links for valid share tokens and bot usernames", () => {
+  expect(shareBotDeepLink("@MyBookmarkBot", "AbCdEfGhIjKlMnOpQrStUv")).toBe(
+    "https://t.me/MyBookmarkBot?start=share_AbCdEfGhIjKlMnOpQrStUv",
+  );
+  expect(shareBotDeepLink("", "AbCdEfGhIjKlMnOpQrStUv")).toBeUndefined();
+  expect(shareBotDeepLink("MyBookmarkBot", "short")).toBeUndefined();
 });

@@ -248,10 +248,20 @@ def sign_in_menu(lang="en"):
 
 
 def capture(db, uid, text, hidden_urls, lang="en"):
+    is_standalone_share, standalone_token = bot_share.extract_share_token_from_text(text)
+    if is_standalone_share and not hidden_urls:
+        view_text, view_rows = bot_share.open_shared_token(db, uid, standalone_token)
+        return Response(view_text, view_rows)
     urls = service.extract_urls(text)
     for url in hidden_urls:
         if url not in urls and len(urls) < 20:
             urls.append(url)
+    # Pasting a generated share URL alone opens the shared bundle view; never auto-save the wrapper URL.
+    if len(urls) == 1 and bot_share.is_share_wrapper_url(urls[0]):
+        token = bot_share.extract_share_token(urls[0])
+        view_text, view_rows = bot_share.open_shared_token(db, uid, token)
+        return Response(view_text, view_rows)
+    urls = [u for u in urls if not bot_share.is_share_wrapper_url(u)]
     candidates = {}
     invalid = 0
     invalid_urls = []
@@ -545,6 +555,9 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
             rows,
             menu_status=(uid, False) if action == "start" else None,
         )
+    if action == "start" and argument.startswith("share_"):
+        view_text, view_rows = bot_share.open_shared_token(db, uid, argument.removeprefix("share_"))
+        return Response(view_text, view_rows)
     if action in {"start", "library:menu"}:
         rows = menu(lang) + (language_buttons() if action == "start" else [])
         return Response(
@@ -774,6 +787,27 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
     if match := re.fullmatch(r"share:confirm(?::([0-9a-f]{16}))?", action):
         text, rows, messages = bot_share.confirm_share(db, uid, expected_token=match[1])
         return Response(text, rows, extra_messages=tuple(messages))
+    if match := re.fullmatch(r"share:linkask:([0-9a-f]{16})", action):
+        text, rows = bot_share.share_link_warning(db, uid, expected_token=match[1])
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:linkcreate:([0-9a-f]{16})", action):
+        text, rows = bot_share.create_share_link(db, uid, expected_token=match[1])
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:revoke:([1-9][0-9]{0,17})", action):
+        text, rows = bot_share.revoke_share_link(db, uid, int(match[1]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"shview:([A-Za-z0-9_-]{16,40}):([0-9]{1,9})", action):
+        text, rows = bot_share.shared_bundle_view(db, uid, match[1], page=int(match[2]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"shcopy:([A-Za-z0-9_-]{16,40}):([0-9]{1,9}):([0-9]{1,9})", action):
+        text, rows = bot_share.shared_item_copy(db, uid, match[1], index=int(match[2]), page=int(match[3]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"shsave:([A-Za-z0-9_-]{16,40}):([0-9]{1,9}):([0-9]{1,9})", action):
+        text, rows = bot_share.shared_item_save(db, uid, match[1], index=int(match[2]), page=int(match[3]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"shsaveall:([A-Za-z0-9_-]{16,40}):([0-9]{1,9})", action):
+        text, rows = bot_share.shared_bundle_save_all(db, uid, match[1], page=int(match[2]))
+        return Response(text, rows)
     if action == "share:cancel":
         bot_share.clear_draft(db, uid)
         return Response("Share cancelled.", [[button("My Bookmarks", "bookmarks"), dashboard_button()]])
@@ -1140,7 +1174,7 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:", "rm:", "share:")
+        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:", "rm:", "share:", "shview:", "shcopy:", "shsave:", "shsaveall:")
     ):
         try:
             await query.edit_message_text(result.text, **options)

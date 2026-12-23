@@ -1073,6 +1073,139 @@ dialog::backdrop,
     max-height: calc(100dvh - 80px);
   }
 }
+.sharePage {
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  padding: 20px 14px 40px;
+}
+.shareContainer {
+  width: min(680px, 100%);
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+.shareHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.shareActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shareBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+}
+.shareBtn:hover {
+  background: var(--soft);
+}
+.sharePrimary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.sharePrimary:hover {
+  opacity: 0.92;
+  background: var(--primary);
+}
+.shareCard {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+.shareIntro h1,
+.shareCard h1 {
+  margin: 0;
+  font-size: 20px;
+}
+.shareMuted {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.shareList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.shareItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.shareItemBody {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.shareItemTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+.shareItemTitle:hover {
+  color: var(--primary);
+}
+.shareItemUrl {
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+.shareItemNote {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.45;
+}
+.shareCopyBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.shareCopyBtn:hover {
+  background: var(--soft);
+}
+@media (max-width: 480px) {
+  .shareItem {
+    flex-direction: column;
+  }
+  .shareCopyBtn {
+    align-self: flex-start;
+  }
+}
 .mobile,
 .scrim {
   display: none;

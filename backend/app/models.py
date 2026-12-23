@@ -209,3 +209,14 @@ class ShareDraft(Updated, Base):
     bookmark_ids: Mapped[str] = mapped_column(Text, default="[]")
     include_notes: Mapped[bool] = mapped_column(default=False, server_default=false())
     preview_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+
+
+class ShareLink(Created, Base):
+    __tablename__ = "share_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    items_json: Mapped[str] = mapped_column(Text)
+    include_notes: Mapped[bool] = mapped_column(default=False, server_default=false())
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)

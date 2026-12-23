@@ -878,3 +878,254 @@ def test_f1_select_datetime_validation_dst_callbacks_and_owner_checks(env, monke
     # Owner check: Bob (202) cannot access Alice's bookmark via date/time picker
     bob_call, _ = send(callback=f"rm:dt:{item_id}", user=202)
     assert "unavailable" in bob_call.await_args.args[0].lower()
+
+
+# ---- F3 Extension: Expiring opaque share links, public lookup, revoke & bot import ----
+
+
+def test_f3_share_link_warning_create_revoke_privacy_and_public_lookup(env, monkeypatch):
+    import re as _re
+
+    from app import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "SessionLocal", env)
+    monkeypatch.setenv("DASHBOARD_URL", "http://localhost:8000")
+
+    with env() as db:
+        alice = service.get_or_create_user(db, 101)
+        b1, _ = service.create_bookmark(
+            db, alice.id, "https://example.org/share-one", title="First Shared", description="Private note 1"
+        )
+        b2, _ = service.create_bookmark(
+            db, alice.id, "https://example.org/share-two", title="Second Shared", description="Private note 2"
+        )
+        service.create_bookmark(
+            db, alice.id, "https://example.org/private-only", title="Never Shared", description="Secret"
+        )
+
+    send(callback="share:open:all:0", user=101)
+    send(callback=f"share:toggle:{b1['id']}:0", user=101)
+    send(callback=f"share:toggle:{b2['id']}:0", user=101)
+    prev_call, _ = send(callback="share:preview", user=101)
+    prev_map = {
+        b.text: b.callback_data
+        for row in prev_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "✅ Confirm & send" in prev_map
+    assert "🔗 Create share link" in prev_map
+
+    # Explicit anyone-with-link warning before creation (notes off by default)
+    warn_call, _ = send(callback=prev_map["🔗 Create share link"], user=101)
+    warn_text = warn_call.await_args.args[0]
+    assert "anyone with this link" in warn_text.lower()
+    assert "notes: off" in warn_text.lower()
+    create_cb = next(
+        b.callback_data
+        for row in warn_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkcreate:")
+    )
+
+    # Editing a selected bookmark before confirming forces revised preview instead of creating
+    with env() as db:
+        alice = service.get_or_create_user(db, 101)
+        service.update_bookmark(db, alice.id, b1["id"], title="First Shared Edited")
+    stale_call, _ = send(callback=create_cb, user=101)
+    assert "changed or disappeared" in stale_call.await_args.args[0].lower()
+
+    # Confirm from the fresh preview
+    fresh_link_cb = next(
+        b.callback_data
+        for row in stale_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkask:")
+    )
+    warn2, _ = send(callback=fresh_link_cb, user=101)
+    create2_cb = next(
+        b.callback_data
+        for row in warn2.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkcreate:")
+    )
+    created_call, _ = send(callback=create2_cb, user=101)
+    created_text = created_call.await_args.args[0]
+    m = _re.search(r"http://localhost:8000/share#([A-Za-z0-9_-]{16,80})", created_text)
+    assert m is not None
+    raw_token = m[1]
+    revoke_cb = next(
+        b.callback_data
+        for row in created_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:revoke:")
+    )
+
+    # Later private edits by owner must NOT leak into the frozen share snapshot
+    with env() as db:
+        alice = service.get_or_create_user(db, 101)
+        service.update_bookmark(db, alice.id, b1["id"], title="Later Private Title", description="Later Secret")
+
+    # Public POST lookup returns ONLY frozen selected items, no-store, no owner info, default bot_username
+    client = TestClient(main.app)
+    resp = client.post("/api/v1/shares/lookup", json={"token": raw_token})
+    assert resp.status_code == 200
+    assert "no-store" in resp.headers.get("cache-control", "").lower()
+    payload = resp.json()
+    assert set(payload.keys()) == {"items", "expires_at", "bot_username"}
+    assert payload["bot_username"] == "ThavireakBookmarkBot"
+    assert [it["title"] for it in payload["items"]] == ["First Shared Edited", "Second Shared"]
+    assert all("note" not in it for it in payload["items"])
+    assert "alice" not in str(payload).lower()
+
+    # Notes: On matches preview in both lookup and recipient bot view
+    send(callback="share:open:all:0", user=101)
+    send(callback=f"share:toggle:{b2['id']}:0", user=101)
+    send(callback="share:notes:0", user=101)
+    notes_prev, _ = send(callback="share:preview", user=101)
+    assert "Note: Private note 2" in notes_prev.await_args.args[0]
+    notes_ask = next(
+        b.callback_data
+        for row in notes_prev.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkask:")
+    )
+    notes_warn, _ = send(callback=notes_ask, user=101)
+    notes_create = next(
+        b.callback_data
+        for row in notes_warn.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkcreate:")
+    )
+    notes_created, _ = send(callback=notes_create, user=101)
+    notes_token = _re.search(r"http://localhost:8000/share#([A-Za-z0-9_-]{16,80})", notes_created.await_args.args[0])[1]
+    notes_lookup = client.post("/api/v1/shares/lookup", json={"token": notes_token}).json()
+    assert notes_lookup["items"][0]["note"] == "Private note 2"
+    notes_bot, _ = send(f"/start share_{notes_token}", user=202)
+    assert "Note: Private note 2" in notes_bot.await_args.args[0]
+
+    # Non-owner (Bob) cannot revoke Alice's share link
+    bob_rev, _ = send(callback=revoke_cb, user=202)
+    assert "unavailable" in bob_rev.await_args.args[0].lower()
+    assert client.post("/api/v1/shares/lookup", json={"token": raw_token}).status_code == 200
+
+    # Owner revokes -> lookup immediately returns 404
+    alice_rev, _ = send(callback=revoke_cb, user=101)
+    assert "revoked" in alice_rev.await_args.args[0].lower()
+    assert client.post("/api/v1/shares/lookup", json={"token": raw_token}).status_code == 404
+
+
+def test_f3_share_link_bot_paste_deep_link_copy_duplicate_safe_save_and_no_wrapper_autosave(env, monkeypatch):
+    import re as _re
+
+    monkeypatch.setenv("DASHBOARD_URL", "http://localhost:8000")
+
+    long_url = "https://example.org/bundle-long/" + ("segment/" * 36) + "end"
+    assert len(long_url) > 256
+
+    with env() as db:
+        alice = service.get_or_create_user(db, 101)
+        bob = service.get_or_create_user(db, 202)
+        alice_ids = []
+        for i in range(1, 6):
+            item, _ = service.create_bookmark(
+                db, alice.id, f"https://example.org/bundle-{i}", title=f"Bundle Item {i}"
+            )
+            alice_ids.append(item["id"])
+        long_item, _ = service.create_bookmark(db, alice.id, long_url, title="Long URL Item")
+        alice_ids.append(long_item["id"])
+        # Bob already has bundle-1 with his own custom title & note (must not be overwritten)
+        service.create_bookmark(
+            db, bob.id, "https://example.org/bundle-1", title="Bob Custom Title", description="Bob Private Note"
+        )
+
+    send(callback="share:open:all:0", user=101)
+    for bid in alice_ids:
+        send(callback=f"share:toggle:{bid}:0", user=101)
+    prev_call, _ = send(callback="share:preview", user=101)
+    ask_cb = next(
+        b.callback_data
+        for row in prev_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkask:")
+    )
+    warn_call, _ = send(callback=ask_cb, user=101)
+    create_cb = next(
+        b.callback_data
+        for row in warn_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:linkcreate:")
+    )
+    created_call, _ = send(callback=create_cb, user=101)
+    m = _re.search(r"(http://localhost:8000/share#([A-Za-z0-9_-]{16,80}))", created_call.await_args.args[0])
+    assert m is not None
+    share_url, raw_token = m[1], m[2]
+
+    # Bob pastes share URL alone -> opens shared bundle view (Page 1/2), NEVER saves wrapper URL
+    paste_call, _ = send(share_url, user=202)
+    paste_text = paste_call.await_args.args[0]
+    assert "Shared bookmarks (6 link(s) · Page 1/2)" in paste_text
+    paste_buttons = [b for row in paste_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    paste_map = {b.text: b for b in paste_buttons}
+    # Short URL uses Telegram CopyTextButton; callbacks use unguessable token (not sequential ID)
+    assert paste_map["📋 Copy #1"].copy_text is not None
+    assert paste_map["📋 Copy #1"].copy_text.text == "https://example.org/bundle-1"
+    assert paste_map["➕ Save #1"].callback_data == f"shsave:{raw_token}:0:0"
+    assert paste_map["Next"].callback_data == f"shview:{raw_token}:1"
+    assert "Back" in paste_map
+
+    # Sequential integer ID callbacks are rejected (must require unguessable token)
+    seq_call, _ = send(callback="shview:1:0", user=202)
+    assert "help" in seq_call.await_args.args[0].lower()
+
+    # Bare domain paste preserves #fragment for our dashboard origin
+    bare_call, _ = send(f"localhost:8000/share#{raw_token}", user=202)
+    assert "Shared bookmarks (6 link(s)" in bare_call.await_args.args[0]
+
+    # Save #1 is duplicate-safe and does NOT overwrite Bob's custom title/note
+    dup_call, _ = send(callback=paste_map["➕ Save #1"].callback_data, user=202)
+    assert "already in your bookmarks" in dup_call.await_args.args[0].lower()
+
+    # Navigate to Page 2/2: long URL (>256 chars) is NOT truncated and uses manual shcopy fallback
+    p2_call, _ = send(callback=paste_map["Next"].callback_data, user=202)
+    p2_text = p2_call.await_args.args[0]
+    assert "Page 2/2" in p2_text
+    assert long_url in p2_text
+    p2_map = {b.text: b for row in p2_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row}
+    assert p2_map["📋 Copy #6"].copy_text is None
+    assert p2_map["📋 Copy #6"].callback_data == f"shcopy:{raw_token}:5:1"
+    copy_long, _ = send(callback=p2_map["📋 Copy #6"].callback_data, user=202)
+    assert long_url in copy_long.await_args.args[0]
+
+    save6_call, _ = send(callback=p2_map["➕ Save #6"].callback_data, user=202)
+    assert "Saved #6" in save6_call.await_args.args[0]
+
+    # /start share_<token> deep link opens bundle view; Save all imports remaining 4 without overwriting #1
+    dl_call, _ = send(f"/start share_{raw_token}", user=202)
+    assert "Shared bookmarks (6 link(s)" in dl_call.await_args.args[0]
+    saveall_cb = next(
+        b.callback_data
+        for row in dl_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("shsaveall:")
+    )
+    all_call, _ = send(callback=saveall_cb, user=202)
+    assert "4 saved · 2 already in your bookmarks." in all_call.await_args.args[0]
+
+    # Pasting an invalid/expired share wrapper URL on our origin NEVER auto-saves the wrapper
+    bad_call, _ = send("http://localhost:8000/share#invalidtoken1234567890", user=202)
+    assert "unavailable or has expired" in bad_call.await_args.args[0].lower()
+
+    # Third-party site with /share# saves normally as a regular bookmark!
+    other_call, _ = send("https://other-site.example/share#AbCdEfGhIjKlMnOpQrSt", user=202)
+    assert "saved" in other_call.await_args.args[0].lower()
+
+    with env() as db:
+        bob = service.get_or_create_user(db, 202)
+        bob_items, bob_total = service.list_bookmarks(db, bob.id, limit=50)
+        assert bob_total == 7
+        assert all("localhost:8000/share#" not in it["url"] for it in bob_items)
+        assert any(it["url"] == "https://other-site.example/share#AbCdEfGhIjKlMnOpQrSt" for it in bob_items)
+        b1_bob = next(it for it in bob_items if it["url"] == "https://example.org/bundle-1")
+        assert b1_bob["title"] == "Bob Custom Title"
+        assert b1_bob["description"] == "Bob Private Note"

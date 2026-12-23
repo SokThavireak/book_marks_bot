@@ -3,13 +3,16 @@ import { useEffect, useState } from "react";
 import { authenticate, ApiError, localhostLoginUrl, type Profile } from "./api";
 import { Login, Logo } from "./common";
 import { Dashboard } from "./Dashboard";
+import { ShareView } from "./ShareView";
 import "./styles.css";
 
 const launch = new URLSearchParams(location.hash.slice(1));
 const launchToken = launch.get("token");
 const tgWebAppData = launch.get("tgWebAppData");
 const setup = launch.get("setup") === "1";
-const loginPath = location.pathname.replace(/\/$/, "").endsWith("/login");
+const cleanPath = location.pathname.replace(/\/$/, "");
+const loginPath = cleanPath.endsWith("/login");
+const sharePath = cleanPath.endsWith("/share");
 
 function App() {
   const [token, setToken] = useState(launchToken);
@@ -89,5 +92,7 @@ if (dashboardUrl) window.location.replace(dashboardUrl);
 else {
   if (launch.has("tgWebAppData") && !launchToken)
     history.replaceState(null, "", location.pathname + location.search);
-  createRoot(document.getElementById("root")!).render(<App />);
+  createRoot(document.getElementById("root")!).render(
+    sharePath ? <ShareView /> : <App />,
+  );
 }

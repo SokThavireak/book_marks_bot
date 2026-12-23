@@ -73,3 +73,7 @@ class CategoryPatch(Input):
 
 class CategoryCreate(CategoryPatch):
     name: Name
+
+
+class ShareLookup(BaseModel):
+    token: str = Field(min_length=16, max_length=128)
