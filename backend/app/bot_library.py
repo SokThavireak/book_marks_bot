@@ -168,6 +168,8 @@ def bookmarks(db, uid, page=0, *, uncategorized=False):
     title = "Uncategorized" if uncategorized else "All bookmarks"
     action = "uncategorized" if uncategorized else "all"
     rows = _pagination(page, total, BOOKMARK_PAGE_SIZE, lambda p: f"library:{action}:{p}")
+    if total:
+        rows.append([Button("📤 Share links", callback_data=f"share:open:{action}:{page}")])
     rows.append(
         [
             Button("Back to categories", callback_data=_folder_action()),
@@ -229,6 +231,7 @@ def folder_view(db, uid, key="root", folder_page=0, bookmark_page=0):
                 lambda p: _folder_action(key, folder_page, p),
             )
         )
+        rows.append([Button("📤 Share links", callback_data=f"share:open:folder:{key}:{bookmark_page}")])
     elif folder.path and not children:
         text += "\n\nThis folder is empty."
     if key == "root":

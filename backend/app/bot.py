@@ -9,12 +9,12 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy import delete, or_, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from telegram import (
     BotCommand,
     BotCommandScopeAllPrivateChats,
@@ -40,6 +40,8 @@ from app import (
     bot_folders,
     bot_i18n,
     bot_library,
+    bot_reminders,
+    bot_share,
     bot_tags,
     bot_video,
     service,
@@ -60,7 +62,7 @@ from app.bot_links import (
 )
 from app.categorization import suggest_tags
 from app.db import SessionLocal
-from app.models import BotLoginPrompt, LoginCredential, User
+from app.models import BotLoginPrompt, LoginCredential, ProcessedTelegramUpdate, User
 from app.page_metadata import PageMetadata, fetch_metadata  # noqa: F401
 
 SIGN_IN_BUTTON = "🔐 Sign in to dashboard"
@@ -99,6 +101,7 @@ class Response:
     video_jobs: tuple = ()
     parse_mode: str | None = None
     force_reply: bool = False
+    extra_messages: tuple[str, ...] = ()
 
 
 def button(label, action):
@@ -113,7 +116,11 @@ def folder_rows(item_id):
 
 
 def tag_actions(item_id):
-    return [button("🏷 Add tag", f"tagpick:{item_id}:0"), button("🔄 Reanalyze", f"reanalyze:{item_id}")]
+    return [
+        button("🏷 Add tag", f"tagpick:{item_id}:0"),
+        button("⏰ Remind me", f"rm:menu:{item_id}"),
+        button("🔄 Reanalyze", f"reanalyze:{item_id}"),
+    ]
 
 
 def recommendation_response(db, uid, item, recs, *, index=0, status="✅ Link saved!", yt_lang="", yt_summary=""):
@@ -247,26 +254,39 @@ def capture(db, uid, text, hidden_urls, lang="en"):
             urls.append(url)
     candidates = {}
     invalid = 0
+    invalid_urls = []
     for url in urls[:20]:
         try:
             normalized, _ = service.normalize_url(url)
             candidates.setdefault(normalized, url)
         except ValueError:
             invalid += 1
+            invalid_urls.append(url[:120])
     if not candidates:
         return Response(bot_i18n.t(lang, "invalid_url"))
 
     video_urls = [url for url in candidates if video_review.video_platform(url)]
     if video_urls:
         ordinary = {n: u for n, u in candidates.items() if n not in video_urls}
-        jobs, lines, rows = [], [], []
+        jobs, lines, rows, failed_retry = [], [], [], list(invalid_urls)
         context = text if len(candidates) == 1 else ""
+        vid_saved = 0
+        vid_existing = 0
         for normalized in video_urls:
             source = video_review.video_platform(normalized)
             title = bookmark_title(normalized, caption=context)
-            item, created, proposal = video_review.capture_video(
-                db, uid, candidates[normalized], title=title
-            )
+            try:
+                item, created, proposal = video_review.capture_video(
+                    db, uid, candidates[normalized], title=title
+                )
+            except (service.ServiceError, SQLAlchemyError):
+                db.rollback()
+                failed_retry.append(candidates[normalized][:120])
+                continue
+            if created:
+                vid_saved += 1
+            else:
+                vid_existing += 1
             if (
                 not created
                 and not has_placeholder_title(normalized, title)
@@ -282,16 +302,21 @@ def capture(db, uid, text, hidden_urls, lang="en"):
                     bot_video.Job(uid, item["id"], item["url"], item["title"], context, proposal)
                 )
         if ordinary:
-            regular = capture_regular(db, uid, "", ordinary, invalid)
+            regular = capture_regular(db, uid, "", ordinary, invalid, invalid_urls=invalid_urls)
             lines.append(regular.text)
             rows.extend(regular.rows or [])
+        elif len(video_urls) > 1 or failed_retry:
+            header = f"{vid_saved} saved · {vid_existing} already in your bookmarks."
+            if failed_retry:
+                header += "\nCould not save (retry): " + ", ".join(failed_retry[:5])
+            lines.insert(0, header)
         if any(job.review for job in jobs):
             lines.append("I’ll send a topic for your approval.")
         return Response("\n".join(lines)[:4000], rows, video_jobs=tuple(jobs))
-    return capture_regular(db, uid, text, candidates, invalid)
+    return capture_regular(db, uid, text, candidates, invalid, invalid_urls=invalid_urls)
 
 
-def capture_regular(db, uid, text, candidates, invalid):
+def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
     existing = service.find_captured_bookmarks(db, uid, candidates)
     # Finish the database read before waiting on remote hosts.
     db.commit()
@@ -308,6 +333,7 @@ def capture_regular(db, uid, text, candidates, invalid):
     categories = service.list_categories(db, uid)
     context = text if len(candidates) == 1 else ""
     saved = []
+    failed_urls = list(invalid_urls)
     yt_notes = {}
     for normalized, url in candidates.items():
         item = existing.get(normalized)
@@ -321,7 +347,7 @@ def capture_regular(db, uid, text, candidates, invalid):
                 )
                 if auto_tags:
                     item = service.update_bookmark(db, uid, item["id"], tags=auto_tags, automatic_tags=True)
-            saved.append((item, False, [], []))
+            saved.append((normalized, item, False, [], []))
             continue
         page = pages[normalized]
         is_youtube = bool(youtube_video_id(urlsplit(normalized)))
@@ -363,25 +389,35 @@ def capture_regular(db, uid, text, candidates, invalid):
                 automatic_tags=True, **fields
             )
         except service.ServiceError as error:
-            if error.status_code != 404:
+            if error.status_code == 404:
+                # The user's custom category can be deleted while a capture is in progress.
+                item, created = service.create_bookmark(db, uid, url, automatic_tags=True, **fields)
+                suggestions = [category for category in suggestions if category["id"] != assigned_category_id]
+            elif len(candidates) > 1:
+                db.rollback()
+                failed_urls.append(url[:120])
+                continue
+            else:
                 raise
-            # The user's custom category can be deleted while a capture is in progress.
-            item, created = service.create_bookmark(db, uid, url, automatic_tags=True, **fields)
-            suggestions = [category for category in suggestions if category["id"] != assigned_category_id]
-        saved.append((item, created, suggestions if created else [], smart_recs if created else []))
+        except SQLAlchemyError:
+            db.rollback()
+            if len(candidates) > 1:
+                failed_urls.append(url[:120])
+                continue
+            raise
+        saved.append((normalized, item, created, suggestions if created else [], smart_recs if created else []))
 
-    if pages:
-        current = service.find_captured_bookmarks(db, uid, candidates)
+    if pages and saved:
+        current = service.find_captured_bookmarks(db, uid, [n for n, *_ in saved])
         saved = [
-            (current.get(normalized, item), created, suggestions, recs)
-            for normalized, (item, created, suggestions, recs) in zip(candidates, saved, strict=True)
+            (normalized, current.get(normalized, item), created, suggestions, recs)
+            for normalized, item, created, suggestions, recs in saved
         ]
         categories = service.list_categories(db, uid)
     category_names = {category["id"]: category["name"] for category in categories}
 
-    if len(saved) == 1:
-        item, created, suggestions, smart_recs = saved[0]
-        normalized_key = next(iter(candidates))
+    if len(candidates) == 1 and len(saved) == 1 and not failed_urls:
+        normalized_key, item, created, suggestions, smart_recs = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
         yt_lang, yt_summary = yt_notes.get(normalized_key, ("", ""))
@@ -425,9 +461,9 @@ def capture_regular(db, uid, text, candidates, invalid):
             else "Choose a folder or leave it unsorted."
         )
         return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
-    count = sum(created for _, created, _, _ in saved)
+    count = sum(created for _, _, created, _, _ in saved)
     rows, labels = [], []
-    for i, (item, _, _, _) in enumerate(saved, 1):
+    for i, (_, item, _, _, _) in enumerate(saved, 1):
         category_name = category_names.get(item["category_id"])
         label = "Choose folder"
         action = "pick" if category_name else "batch"
@@ -437,7 +473,11 @@ def capture_regular(db, uid, text, candidates, invalid):
     summary = f"{count} saved · {len(saved) - count} already in your bookmarks."
     if invalid:
         summary += f" Skipped {invalid} invalid."
-    return Response(summary + "\n\n" + "\n".join(labels), rows)
+    if failed_urls:
+        retry_list = "\n".join(f"- {u}" for u in failed_urls[:5])
+        summary += f"\n\nFailed to save (you can retry):\n{retry_list}"
+    body = summary + ("\n\n" + "\n".join(labels) if labels else "")
+    return Response(body[:4000], rows)
 
 
 def dispatch(db, uid, action, argument, text, hidden_urls):
@@ -559,6 +599,82 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         if prompt is None:
             return Response("This folder is unavailable.", [[button("Categories", "categories")]])
         return Response(prompt, force_reply=True)
+    if match := re.fullmatch(r"rm:menu:([1-9][0-9]{0,17})", action):
+        text, rows = bot_reminders.menu_response(db, uid, int(match[1]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:pick:([1-9][0-9]{0,17}):(1h|tm)", action):
+        text, rows = bot_reminders.confirmation_response(db, uid, int(match[1]), match[2])
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:tz:([1-9][0-9]{0,17}):(1h|tm):(.{1,64})", action):
+        item_id, choice, raw_tz = int(match[1]), match[2], match[3]
+        parsed = bot_reminders.parse_timezone(raw_tz)
+        if parsed is None:
+            return Response("Unrecognized timezone. Please try again.")
+        user.timezone = parsed[0]
+        db.commit()
+        text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:tzask:([1-9][0-9]{0,17}):(1h|tm)", action):
+        item_id, choice = int(match[1]), match[2]
+        service.get_bookmark(db, uid, item_id)
+        return Response(f"{bot_reminders.TIMEZONE_PROMPT}\nReminder #{item_id}:{choice}", force_reply=True)
+    if match := re.fullmatch(r"rm:tzreply:([1-9][0-9]{0,17}):(1h|tm)", action):
+        item_id, choice = int(match[1]), match[2]
+        parsed = bot_reminders.parse_timezone(argument)
+        if parsed is None:
+            return Response(
+                f"{bot_reminders.TIMEZONE_PROMPT}\nReminder #{item_id}:{choice}\n\nInvalid timezone. Example: Asia/Phnom_Penh or UTC+7.",
+                force_reply=True,
+            )
+        user.timezone = parsed[0]
+        db.commit()
+        text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:confirm:([1-9][0-9]{0,17}):([0-9]{9,12})", action):
+        item_id, epoch = int(match[1]), int(match[2])
+        remind_at = datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None)
+        bot_reminders.schedule_reminder(db, uid, item_id, remind_at)
+        item = service.get_bookmark(db, uid, item_id)
+        when = bot_reminders.format_local_time(remind_at, user.timezone or "UTC")
+        return Response(
+            f"✅ Reminder set for {when}.\n\n{item['title'][:120]}",
+            [
+                [button("Reschedule / Cancel", f"rm:menu:{item_id}"), button("Back", f"card:{item_id}")],
+                [dashboard_button()],
+            ],
+        )
+    if match := re.fullmatch(r"rm:cancel:([1-9][0-9]{0,17})", action):
+        item_id = int(match[1])
+        bot_reminders.cancel_reminder(db, uid, item_id)
+        return Response(
+            "Reminder cancelled.",
+            [[button("⏰ Set reminder", f"rm:menu:{item_id}"), button("Back", f"card:{item_id}")]],
+        )
+    if match := re.fullmatch(r"share:open:(all|uncategorized|folder:[0-9a-f]{18}):([0-9]{1,9})", action):
+        scope, page = match[1], int(match[2])
+        text, rows = bot_share.selection_view(db, uid, scope=scope, page=page, reset=True)
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:page:([0-9]{1,9})", action):
+        text, rows = bot_share.selection_view(db, uid, page=int(match[1]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:toggle:([1-9][0-9]{0,17}):([0-9]{1,9})", action):
+        text, rows = bot_share.toggle_selection(db, uid, int(match[1]), int(match[2]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:notes:([0-9]{1,9})", action):
+        text, rows = bot_share.toggle_notes(db, uid, page=int(match[1]))
+        return Response(text, rows)
+    if action == "share:pnotes":
+        text, rows = bot_share.toggle_notes(db, uid, in_preview=True)
+        return Response(text, rows)
+    if action == "share:preview":
+        text, rows = bot_share.preview_view(db, uid)
+        return Response(text, rows)
+    if action == "share:confirm":
+        text, rows, messages = bot_share.confirm_share(db, uid)
+        return Response(text, rows, extra_messages=tuple(messages))
+    if action == "share:cancel":
+        bot_share.clear_draft(db, uid)
+        return Response("Share cancelled.", [[button("My Bookmarks", "bookmarks"), dashboard_button()]])
     if match := re.fullmatch(r"recaccept:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", action):
         item_id, cid = int(match[1]), int(match[2])
         categories = service.list_categories(db, uid)
@@ -787,6 +903,24 @@ def process(sender, action, argument, text, hidden_urls):
         return dispatch(db, user.id, action, argument, text, hidden_urls)
 
 
+def claim_telegram_update(update_id: int, user_id: int | None) -> bool:
+    """Return True if this update_id has not been processed before and is now claimed."""
+    with SessionLocal() as db:
+        db.add(ProcessedTelegramUpdate(update_id=update_id, user_id=user_id))
+        try:
+            db.commit()
+            return True
+        except IntegrityError:
+            db.rollback()
+            return False
+
+
+def release_telegram_update(update_id: int):
+    with SessionLocal() as db:
+        db.execute(delete(ProcessedTelegramUpdate).where(ProcessedTelegramUpdate.update_id == update_id))
+        db.commit()
+
+
 async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat, sender = update.effective_chat, update.effective_user
     query, message = update.callback_query, update.effective_message
@@ -839,6 +973,11 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 action, argument = f"bookmark-tag-reply:{item_id}", text.strip()
             elif prompt.startswith(NEW_TAG_PROMPT):
                 action, argument = "newtag", text.strip()
+            elif prompt.startswith(bot_reminders.TIMEZONE_PROMPT + "\nReminder #"):
+                spec = prompt.split("\n", 2)[1].removeprefix("Reminder #")
+                if ":" in spec:
+                    item_id, choice = spec.split(":", 1)
+                    action, argument = f"rm:tzreply:{item_id}:{choice}", text.strip()
             elif prompt.startswith(bot_video.CREATE_PROMPT + "\n"):
                 token = prompt.split("\n", 2)[1]
                 action, argument = f"vr-folder-reply:{token}", text.strip()
@@ -854,10 +993,20 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 if "://" not in value:
                     hidden_urls.append("https://" + value)
+    claimed_update_id = None
+    update_id = getattr(update, "update_id", None)
+    if query is None and action == "capture" and isinstance(update_id, int) and update_id > 0:
+        if not await asyncio.to_thread(claim_telegram_update, update_id, sender.id):
+            return
+        claimed_update_id = update_id
     try:
         result = await asyncio.to_thread(process, sender, action, argument, text, hidden_urls)
     except service.ServiceError:
         result = Response("That bookmark or category is unavailable. Use /bookmarks to refresh.")
+    except Exception:
+        if claimed_update_id is not None:
+            await asyncio.to_thread(release_telegram_update, claimed_update_id)
+        raise
     if query and action.startswith(("tagon:", "tagoff:")):
         previous = getattr(message, "reply_markup", None)
         if previous and result.rows is not None:
@@ -878,15 +1027,21 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode
     if query and not result.force_reply and action.startswith(
-        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:")
+        ("set:", "pick:", "subpick:", "subchoose:", "card:", "vr:", "library:", "lang:", "tagon:", "tagoff:", "tagpick:", "tagtoggle:", "tagview:", "recaccept:", "recnext:", "recskip:", "reanalyze:", "fsaccept:", "fsdismiss:", "rm:", "share:")
     ):
         try:
             await query.edit_message_text(result.text, **options)
+            for extra in result.extra_messages:
+                await message.reply_text(extra, disable_web_page_preview=True)
             return
         except BadRequest as error:
             if "message is not modified" in str(error).lower():
+                for extra in result.extra_messages:
+                    await message.reply_text(extra, disable_web_page_preview=True)
                 return
     reply = await message.reply_text(result.text, protect_content=result.private_link, **options)
+    for extra in result.extra_messages:
+        await message.reply_text(extra, disable_web_page_preview=True)
     if result.video_jobs:
         await bot_video.schedule(result.video_jobs, message, context, SessionLocal)
     if result.menu_status is not None:
@@ -990,6 +1145,7 @@ async def watch_login_prompts(bot):
     while True:
         try:
             delay = await refresh_login_prompts(bot)
+            await bot_reminders.dispatch_due_reminders(bot, SessionLocal)
         except SQLAlchemyError as error:
             logging.getLogger(__name__).warning(
                 "Telegram sign-in refresh failed (%s)", type(error).__name__

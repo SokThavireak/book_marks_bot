@@ -37,6 +37,7 @@ class User(Updated, Base):
     first_name: Mapped[str | None] = mapped_column(String(255))
     bot_signed_out: Mapped[bool] = mapped_column(server_default=false())
     language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
+    timezone: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
 class LoginCredential(Created, Base):
@@ -167,3 +168,35 @@ class DismissedFolderSuggestion(Created, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     topic_key: Mapped[str] = mapped_column(String(120))
+
+
+class BookmarkReminder(Updated, Base):
+    __tablename__ = "reminders"
+    __table_args__ = (
+        Index("ix_reminders_due", "status", "remind_at"),
+        Index("ix_reminders_user_bookmark", "user_id", "bookmark_id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    bookmark_id: Mapped[int] = mapped_column(ForeignKey("bookmarks.id", ondelete="CASCADE"), index=True)
+    remind_at: Mapped[datetime] = mapped_column(index=True)
+    status: Mapped[str] = mapped_column(String(16), default="scheduled")
+    attempts: Mapped[int] = mapped_column(default=0)
+    claimed_at: Mapped[datetime | None] = mapped_column(default=None)
+    sent_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_error: Mapped[str | None] = mapped_column(String(120), default=None)
+
+
+class ProcessedTelegramUpdate(Created, Base):
+    __tablename__ = "processed_updates"
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
+
+
+class ShareDraft(Updated, Base):
+    __tablename__ = "share_drafts"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    source_scope: Mapped[str] = mapped_column(String(64), default="all")
+    bookmark_ids: Mapped[str] = mapped_column(Text, default="[]")
+    include_notes: Mapped[bool] = mapped_column(default=False, server_default=false())
+    preview_hash: Mapped[str | None] = mapped_column(String(64), default=None)

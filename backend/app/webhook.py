@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from telegram import Bot, Update
 
-from . import bot
+from . import bot, bot_reminders
 
 router = APIRouter()
 state = {}
@@ -23,6 +23,7 @@ async def refresh_menu():
         try:
             async with Bot(token) as client:
                 await bot.refresh_login_prompts(client)
+                await bot_reminders.dispatch_due_reminders(client, bot.SessionLocal)
         except Exception as exc:  # noqa: BLE001 - keep bot credentials out of logs
             logging.getLogger(__name__).warning("Menu refresh failed (%s)", type(exc).__name__)
 
