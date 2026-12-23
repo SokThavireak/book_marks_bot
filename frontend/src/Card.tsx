@@ -167,7 +167,7 @@ export function Card({
               {onRemind && (
                 <button onClick={onRemind}>
                   <Clock />
-                  Remind me
+                  Read later
                 </button>
               )}
               <button className="danger" onClick={onDelete}>
@@ -258,10 +258,10 @@ export function Card({
             className={"cardRemindBtn" + (reminderTime ? " active" : "")}
             onClick={onRemind}
             title={reminderTime ? `Scheduled: ${reminderTime}` : "Set a reminder"}
-            aria-label={"Remind me for " + item.title}
+            aria-label={"Read later for " + item.title}
           >
             <Clock size={13} aria-hidden="true" />
-            <span>{reminderTime ? "Reminder set" : "Remind me"}</span>
+            <span>{reminderTime ? "Reminder set" : "Read later"}</span>
           </button>
         )}
       </footer>

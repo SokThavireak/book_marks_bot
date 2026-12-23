@@ -33,7 +33,7 @@ with SessionLocal() as db:
   await expect(page.getByText("example.org/parity-one")).toBeVisible();
 
   // F1: Remind me -> set timezone -> quick In 1 hour -> preview -> confirm -> cancel
-  await page.getByRole("button", { name: /Remind me for .*Parity One/i }).click();
+  await page.getByRole("button", { name: /Read later for .*Parity One/i }).click();
   const remDialog = page.getByRole("dialog");
   await remDialog.getByRole("button", { name: /Phnom Penh/i }).click();
   await remDialog.getByRole("button", { name: "In 1 hour" }).click();

@@ -84,7 +84,7 @@ def send(
 def test_f1_remind_me_timezone_confirm_reschedule_and_cancel(env):
     reply, _ = send("https://docs.python.org/3/tutorial/")
     buttons = [b for row in reply.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
-    remind_cb = next(b.callback_data for b in buttons if b.text == "⏰ Remind me")
+    remind_cb = next(b.callback_data for b in buttons if b.text == "⏰ Read later")
     item_id = int(remind_cb.split(":")[2])
 
     # Existing bookmark view (card:{id}) also exposes Remind me
@@ -453,7 +453,7 @@ def test_f3_paged_preview_shows_all_splits_including_final_message_and_blocks_ol
 def test_f1_custom_offset_builder_cumulative_change_cancel_and_placeholders(env):
     reply, _ = send("https://docs.python.org/3/library/calendar.html", user=101)
     buttons = [b for row in reply.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
-    remind_cb = next(b.callback_data for b in buttons if b.text == "⏰ Remind me")
+    remind_cb = next(b.callback_data for b in buttons if b.text == "⏰ Read later")
     item_id = int(remind_cb.split(":")[2])
 
     # Menu shows Year, Month, Day, Hr, Min alongside In 1 hour and Tomorrow morning
@@ -616,7 +616,7 @@ def test_f1_custom_offset_calendar_clamping_bounds_callbacks_and_owner_checks(en
             b.callback_data
             for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
             for b in row
-            if b.text == "⏰ Remind me"
+            if b.text == "⏰ Read later"
         ).split(":")[2]
     )
     bob_call, _ = send(callback=f"rm:unit:{item_id}:y:{bot_reminders.ZERO_SPEC}", user=202)
@@ -681,7 +681,7 @@ def test_f1_select_datetime_flow_frozen_clock_exact_minute_navigation_and_confir
         b.callback_data
         for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
         for b in row
-        if b.text == "⏰ Remind me"
+        if b.text == "⏰ Read later"
     )
     item_id = int(remind_cb.split(":")[2])
 
@@ -790,7 +790,7 @@ def test_f1_select_datetime_validation_dst_callbacks_and_owner_checks(env, monke
             b.callback_data
             for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
             for b in row
-            if b.text == "⏰ Remind me"
+            if b.text == "⏰ Read later"
         ).split(":")[2]
     )
     with env() as db:

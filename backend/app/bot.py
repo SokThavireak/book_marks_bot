@@ -119,7 +119,7 @@ def folder_rows(item_id):
 def tag_actions(item_id):
     return [
         button("🏷 Add tag", f"tagpick:{item_id}:0"),
-        button("⏰ Remind me", f"rm:menu:{item_id}"),
+        button("⏰ Read later", f"rm:menu:{item_id}"),
         button("🔄 Reanalyze", f"reanalyze:{item_id}"),
     ]
 

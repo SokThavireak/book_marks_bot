@@ -413,7 +413,7 @@ def menu_response(db, uid: int, bookmark_id: int):
     user = db.get(User, uid)
     tz_name = user.timezone if user else None
     current = active_reminder(db, uid, bookmark_id)
-    lines = [f"⏰ Remind me\n{item['title'][:120]}"]
+    lines = [f"⏰ Read later\n{item['title'][:120]}"]
     rows = [
         [
             Button("In 1 hour", callback_data=f"rm:pick:{bookmark_id}:1h"),

@@ -155,7 +155,7 @@ export function ReminderDialog({
 
   return (
     <Dialog
-      title={bookmark ? `Remind me · ${bookmark.title.slice(0, 48)}` : "Upcoming reminders"}
+      title={bookmark ? `Read later · ${bookmark.title.slice(0, 48)}` : "Upcoming reminders"}
       close={close}
     >
       <div className="stack">
@@ -467,7 +467,7 @@ export function ReminderDialog({
           <div className="stack">
             {upcoming.length === 0 ? (
               <p className="parityMuted">
-                No upcoming reminders. Click Remind me on any bookmark card to schedule one.
+                No upcoming reminders. Click Read later on any bookmark card to schedule one.
               </p>
             ) : (
               <ul className="parityList">
@@ -1089,9 +1089,9 @@ export function HelpDialog({ close }: { close: () => void }) {
         </p>
         <ul className="parityList">
           <li className="parityListItem parityCol">
-            <strong>Remind me</strong>
+            <strong>Read later</strong>
             <span className="parityMuted">
-              Click Remind me on any bookmark or open Reminders to schedule with
+              Click Read later on any bookmark or open Reminders to schedule with
               In 1 hour, Tomorrow morning, Countdown (Y/M/D/H/Min), or exact
               Calendar Date &amp; Time. Due reminders appear in the bell and
               Telegram.
