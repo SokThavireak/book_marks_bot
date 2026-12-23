@@ -27,7 +27,9 @@ function ShareViewContent({ token }: { token: string }) {
     token ? "" : "This shared link is missing its token.",
   );
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-  const [savedStatus, setSavedStatus] = useState<Record<number, "saved" | "existing">>({});
+  const [savedStatus, setSavedStatus] = useState<
+    Record<number, "saved" | "existing" | "failed">
+  >({});
   const [saveAllMessage, setSaveAllMessage] = useState("");
   const [savingAll, setSavingAll] = useState(false);
 
@@ -108,9 +110,14 @@ function ShareViewContent({ token }: { token: string }) {
       );
       setSavedStatus((prev) => ({
         ...prev,
-        [index]: res.saved > 0 ? "saved" : "existing",
+        [index]:
+          res.failed > 0 ? "failed" : res.saved > 0 ? "saved" : "existing",
       }));
+      if (res.failed > 0) {
+        setSaveAllMessage("Could not save that link. Please try again.");
+      }
     } catch (e) {
+      setSavedStatus((prev) => ({ ...prev, [index]: "failed" }));
       setSaveAllMessage((e as Error).message);
     }
   }
@@ -125,7 +132,9 @@ function ShareViewContent({ token }: { token: string }) {
         { token },
       );
       setSaveAllMessage(
-        `${res.saved} saved · ${res.existing} already in your bookmarks.`,
+        `${res.saved} saved · ${res.existing} already in your bookmarks` +
+          (res.failed > 0 ? ` · ${res.failed} failed` : "") +
+          ".",
       );
     } catch (e) {
       setSaveAllMessage((e as Error).message);
@@ -239,6 +248,8 @@ function ShareViewContent({ token }: { token: string }) {
                           </>
                         ) : savedStatus[index] === "existing" ? (
                           <span>Already saved</span>
+                        ) : savedStatus[index] === "failed" ? (
+                          <span className="danger">Failed</span>
                         ) : (
                           <>
                             <BookmarkPlus size={14} aria-hidden="true" />

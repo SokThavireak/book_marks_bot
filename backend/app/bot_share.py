@@ -788,14 +788,28 @@ def create_dashboard_share(
 
 
 def list_user_share_links(db, uid: int, *, now_utc: datetime | None = None, limit: int = 50) -> list[dict]:
-    """List owner's share links (dashboard + Telegram created) without leaking raw tokens."""
+    """List all active share links plus recent expired/revoked links (never leaking raw tokens)."""
     current = (now_utc or utcnow()).replace(tzinfo=None)
-    rows = db.scalars(
+    active_rows = db.scalars(
         select(ShareLink)
-        .where(ShareLink.user_id == uid)
+        .where(
+            ShareLink.user_id == uid,
+            ShareLink.revoked_at.is_(None),
+            ShareLink.expires_at > current,
+        )
+        .order_by(ShareLink.created_at.desc(), ShareLink.id.desc())
+    ).all()
+    active_ids = {r.id for r in active_rows}
+    inactive_rows = db.scalars(
+        select(ShareLink)
+        .where(
+            ShareLink.user_id == uid,
+            (ShareLink.revoked_at.is_not(None)) | (ShareLink.expires_at <= current),
+        )
         .order_by(ShareLink.created_at.desc(), ShareLink.id.desc())
         .limit(limit)
     ).all()
+    rows = list(active_rows) + [r for r in inactive_rows if r.id not in active_ids]
     result = []
     for row in rows:
         try:

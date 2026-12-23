@@ -887,8 +887,8 @@ def list_due_notifications(db, uid: int, *, now_utc: datetime | None = None, lim
     ]
 
 
-def list_upcoming_reminders(db, uid: int, *, limit: int = 50) -> list[dict]:
-    """Return owner-only active scheduled/claiming reminders joined with existing bookmarks."""
+def list_upcoming_reminders(db, uid: int) -> list[dict]:
+    """Return all owner-only active scheduled/claiming reminders joined with existing bookmarks."""
     user = db.get(User, uid)
     tz_name = (user.timezone if user else None) or "UTC"
     rows = db.execute(
@@ -907,7 +907,6 @@ def list_upcoming_reminders(db, uid: int, *, limit: int = 50) -> list[dict]:
             BookmarkReminder.status.in_(("scheduled", "claiming")),
         )
         .order_by(BookmarkReminder.remind_at.asc(), BookmarkReminder.id.asc())
-        .limit(limit)
     ).all()
     return [
         {

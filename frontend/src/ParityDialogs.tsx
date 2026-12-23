@@ -671,7 +671,6 @@ export function ShareSelectedDialog({
 
   useEffect(() => {
     void loadPreview(includeNotes);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [includeNotes]);
 
   async function createLink() {
