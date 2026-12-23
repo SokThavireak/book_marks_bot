@@ -191,3 +191,17 @@ def accept_video_review(db, uid, token, *, category_id=None, folder_name=None):
 def dismiss_video_review(db, uid, token):
     _advance(db, uid, token, ("draft", "pending"), state="dismissed")
     db.commit()
+
+
+def list_pending_reviews(db, uid, *, limit=25):
+    rows = db.execute(
+        select(VideoReview, Bookmark.title, Bookmark.url)
+        .join(Bookmark, Bookmark.id == VideoReview.bookmark_id)
+        .where(Bookmark.user_id == uid, VideoReview.state == "pending")
+        .order_by(Bookmark.id.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {**_public(review), "title": title, "url": url}
+        for review, title, url in rows
+    ]

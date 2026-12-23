@@ -887,6 +887,42 @@ def list_due_notifications(db, uid: int, *, now_utc: datetime | None = None, lim
     ]
 
 
+def list_upcoming_reminders(db, uid: int, *, limit: int = 50) -> list[dict]:
+    """Return owner-only active scheduled/claiming reminders joined with existing bookmarks."""
+    user = db.get(User, uid)
+    tz_name = (user.timezone if user else None) or "UTC"
+    rows = db.execute(
+        select(
+            BookmarkReminder.id,
+            BookmarkReminder.bookmark_id,
+            BookmarkReminder.remind_at,
+            BookmarkReminder.status,
+            Bookmark.title,
+            Bookmark.url,
+        )
+        .join(Bookmark, Bookmark.id == BookmarkReminder.bookmark_id)
+        .where(
+            BookmarkReminder.user_id == uid,
+            Bookmark.user_id == uid,
+            BookmarkReminder.status.in_(("scheduled", "claiming")),
+        )
+        .order_by(BookmarkReminder.remind_at.asc(), BookmarkReminder.id.asc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "bookmark_id": r.bookmark_id,
+            "title": r.title,
+            "url": r.url,
+            "remind_at": r.remind_at.replace(tzinfo=UTC).isoformat(),
+            "local_time": format_local_time(r.remind_at, tz_name),
+            "status": r.status,
+        }
+        for r in rows
+    ]
+
+
 def claim_due_reminders(db, *, now_utc: datetime | None = None, limit: int = 10) -> list[dict]:
     """Atomically claim due reminders safely even when two workers poll concurrently."""
     current = now_utc or utcnow()

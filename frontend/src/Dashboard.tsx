@@ -34,6 +34,10 @@ import {
   Bell,
   X,
   ExternalLink,
+  Layers,
+  Link2,
+  Share2,
+  HelpCircle,
 } from "lucide-react";
 import {
   api,
@@ -45,10 +49,20 @@ import {
   type Bookmark,
   type Category,
   type NewFolderSuggestion,
+  type PendingTopicReview,
   type ReminderNotification,
   type SourceGroup,
   type Stats,
+  type UpcomingReminder,
 } from "./api";
+import {
+  BatchSaveDialog,
+  HelpDialog,
+  ManageSharesDialog,
+  ReminderDialog,
+  ShareSelectedDialog,
+  TopicsDialog,
+} from "./ParityDialogs";
 import { Dialog, Logo, useDebounce } from "./common";
 import { Card } from "./Card";
 import { FolderNavigation, Subfolders } from "./CategoryNavigation";
@@ -121,10 +135,24 @@ export function Dashboard({
     [tagName, setTagName] = useState(""),
     [tagError, setTagError] = useState("");
   const [dueReminders, setDueReminders] = useState<ReminderNotification[]>([]),
+    [upcomingReminders, setUpcomingReminders] = useState<UpcomingReminder[]>([]),
+    [userTimezone, setUserTimezone] = useState<string | null>(
+      user.timezone ?? null,
+    ),
+    [pendingTopicsCount, setPendingTopicsCount] = useState(0),
     [readMarkers, setReadMarkers] = useState<Set<string>>(() =>
       readReminderMarkers(user.id),
     ),
-    [bellOpen, setBellOpen] = useState(false);
+    [bellOpen, setBellOpen] = useState(false),
+    [selectedIds, setSelectedIds] = useState<number[]>([]),
+    [reminderModal, setReminderModal] = useState<
+      Bookmark | null | undefined
+    >(undefined),
+    [batchOpen, setBatchOpen] = useState(false),
+    [shareOpen, setShareOpen] = useState(false),
+    [manageSharesOpen, setManageSharesOpen] = useState(false),
+    [topicsOpen, setTopicsOpen] = useState(false),
+    [helpOpen, setHelpOpen] = useState(false);
   const delayed = useDebounce(search),
     searchRef = useRef<HTMLInputElement>(null),
     bellRef = useRef<HTMLDivElement>(null);
@@ -228,25 +256,49 @@ export function Dashboard({
       summaryPending = true;
       const signal = requestSignal();
       try {
-        const [cats, sourceGroups, availableTags, summary, remindersResult] =
-          await Promise.all([
-            api<Category[]>("/categories", "GET", undefined, signal),
-            api<SourceGroup[]>("/sources", "GET", undefined, signal),
-            api<Bookmark["tags"]>("/tags", "GET", undefined, signal),
-            api<Stats>("/stats", "GET", undefined, signal),
-            api<{ items: ReminderNotification[] }>(
-              "/notifications/reminders",
-              "GET",
-              undefined,
-              signal,
-            ).catch(() => ({ items: [] })),
-          ]);
+        const [
+          cats,
+          sourceGroups,
+          availableTags,
+          summary,
+          remindersResult,
+          upcomingResult,
+          topicsResult,
+        ] = await Promise.all([
+          api<Category[]>("/categories", "GET", undefined, signal),
+          api<SourceGroup[]>("/sources", "GET", undefined, signal),
+          api<Bookmark["tags"]>("/tags", "GET", undefined, signal),
+          api<Stats>("/stats", "GET", undefined, signal),
+          api<{ items: ReminderNotification[] }>(
+            "/notifications/reminders",
+            "GET",
+            undefined,
+            signal,
+          ).catch(() => ({ items: [] })),
+          api<{ timezone: string | null; items: UpcomingReminder[] }>(
+            "/reminders",
+            "GET",
+            undefined,
+            signal,
+          ).catch(() => ({ timezone: userTimezone, items: [] })),
+          api<{ items: PendingTopicReview[] }>(
+            "/topics",
+            "GET",
+            undefined,
+            signal,
+          ).catch(() => ({ items: [] })),
+        ]);
         if (lifetime.signal.aborted) return;
         setCategories(cats);
         setSources(sourceGroups);
         setTags(availableTags);
         setStats(summary);
         setDueReminders(remindersResult.items);
+        setUpcomingReminders(upcomingResult.items);
+        if (upcomingResult.timezone !== undefined) {
+          setUserTimezone(upcomingResult.timezone);
+        }
+        setPendingTopicsCount(topicsResult.items.length);
       } catch (error) {
         if (!lifetime.signal.aborted && reportError) setToast((error as Error).message);
       } finally {
@@ -656,6 +708,79 @@ export function Dashboard({
               </div>
             ))}
           </div>
+          <div className="parityBar" role="toolbar" aria-label="Bookmark tools">
+            <button
+              type="button"
+              className="parityToolBtn"
+              onClick={() => setBatchOpen(true)}
+            >
+              <Layers size={15} aria-hidden="true" />
+              <span>Batch save</span>
+            </button>
+            <button
+              type="button"
+              className="parityToolBtn"
+              onClick={() => setReminderModal(null)}
+            >
+              <Clock size={15} aria-hidden="true" />
+              <span>
+                Reminders
+                {upcomingReminders.length > 0
+                  ? ` (${upcomingReminders.length})`
+                  : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="parityToolBtn"
+              onClick={() => setManageSharesOpen(true)}
+            >
+              <Link2 size={15} aria-hidden="true" />
+              <span>Shared links</span>
+            </button>
+            <button
+              type="button"
+              className="parityToolBtn"
+              onClick={() => setTopicsOpen(true)}
+            >
+              <Inbox size={15} aria-hidden="true" />
+              <span>
+                Pending topics
+                {pendingTopicsCount > 0 ? ` (${pendingTopicsCount})` : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="parityToolBtn"
+              onClick={() => setHelpOpen(true)}
+            >
+              <HelpCircle size={15} aria-hidden="true" />
+              <span>Help</span>
+            </button>
+          </div>
+          {selectedIds.length > 0 && (
+            <div className="selectionBar" role="region" aria-label="Selected bookmarks">
+              <span>
+                <strong>{selectedIds.length}</strong> selected
+              </span>
+              <div className="selectionActions">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => setShareOpen(true)}
+                >
+                  <Share2 size={14} aria-hidden="true" />
+                  <span>Share selected</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                >
+                  Clear selection
+                </button>
+              </div>
+            </div>
+          )}
           {currentFolder && (
             <Subfolders folders={currentFolder.children} open={openFolder} />
           )}
@@ -758,6 +883,19 @@ export function Dashboard({
                       category={categories.find(
                         (c) => c.id === item.category_id && !c.site_key,
                       )}
+                      selected={selectedIds.includes(item.id)}
+                      onToggleSelect={() =>
+                        setSelectedIds((prev) =>
+                          prev.includes(item.id)
+                            ? prev.filter((id) => id !== item.id)
+                            : [...prev, item.id],
+                        )
+                      }
+                      reminderTime={
+                        upcomingReminders.find((r) => r.bookmark_id === item.id)
+                          ?.local_time
+                      }
+                      onRemind={() => setReminderModal(item)}
                       onOpenFolder={openFolder}
                       onFilterSource={filterSource}
                       onFilterTag={filterTag}
@@ -1063,6 +1201,73 @@ export function Dashboard({
           </div>
         </Dialog>
       )}
+      {reminderModal !== undefined && (
+        <ReminderDialog
+          bookmark={reminderModal}
+          timezone={userTimezone}
+          upcoming={upcomingReminders}
+          onTimezoneSaved={(tz) => {
+            setUserTimezone(tz);
+            setToast(`Timezone saved (${tz})`);
+          }}
+          onChanged={(msg) => reload(msg)}
+          onSelectBookmark={(partial) =>
+            setReminderModal(
+              partial
+                ? ({
+                    ...partial,
+                    description: null,
+                    domain: "",
+                    source: { key: "", name: "" },
+                    category_id: null,
+                    is_favorite: false,
+                    tags: [],
+                    created_at: "",
+                  } as Bookmark)
+                : null,
+            )
+          }
+          close={() => setReminderModal(undefined)}
+        />
+      )}
+      {batchOpen && (
+        <BatchSaveDialog
+          categories={categories}
+          onSaved={() => setRefresh((n) => n + 1)}
+          close={() => setBatchOpen(false)}
+        />
+      )}
+      {shareOpen && (
+        <ShareSelectedDialog
+          selectedIds={selectedIds}
+          onCreated={() => {
+            setToast("Share link created");
+          }}
+          onOpenManage={(created) => {
+            if (created) setSelectedIds([]);
+            setShareOpen(false);
+            setManageSharesOpen(true);
+          }}
+          close={(created) => {
+            if (created) setSelectedIds([]);
+            setShareOpen(false);
+          }}
+        />
+      )}
+      {manageSharesOpen && (
+        <ManageSharesDialog
+          onChanged={(msg) => setToast(msg)}
+          close={() => setManageSharesOpen(false)}
+        />
+      )}
+      {topicsOpen && (
+        <TopicsDialog
+          categories={categories}
+          onChanged={(msg) => reload(msg)}
+          close={() => setTopicsOpen(false)}
+        />
+      )}
+      {helpOpen && <HelpDialog close={() => setHelpOpen(false)} />}
       {toast && (
         <div role="status" className="toast">
           <Check size={16} />

@@ -708,3 +708,163 @@ def shared_bundle_save_all(
     if failed_count:
         notice += f" ({failed_count} skipped.)"
     return shared_bundle_view(db, uid, token, page=page, notice=notice, now_utc=now_utc)
+
+
+def preview_dashboard_share(db, uid: int, bookmark_ids: list[int], *, include_notes: bool = False) -> dict:
+    """Stateless dashboard preview: never touches Telegram ShareDraft."""
+    unique_ids = list(dict.fromkeys(bid for bid in bookmark_ids if isinstance(bid, int) and bid > 0))
+    items = _fetch_selected_items(db, uid, unique_ids)
+    digest = _snapshot_hash(items, include_notes=include_notes) if items else ""
+    preview_items = []
+    for item in items:
+        entry = {
+            "id": item["id"],
+            "title": " ".join((item["title"] or item["url"]).split())[:200],
+            "url": item["url"],
+        }
+        if include_notes and item.get("description"):
+            note = " ".join(item["description"].split())[:300]
+            if note:
+                entry["note"] = note
+        preview_items.append(entry)
+    return {
+        "items": preview_items,
+        "removed_count": len(unique_ids) - len(items),
+        "include_notes": include_notes,
+        "preview_hash": digest,
+    }
+
+
+def create_dashboard_share(
+    db,
+    uid: int,
+    bookmark_ids: list[int],
+    *,
+    include_notes: bool = False,
+    preview_hash: str,
+    now_utc: datetime | None = None,
+) -> dict | None:
+    """Revalidate preview_hash & ownership, create ShareLink (no ShareDraft touch). Returns None on stale."""
+    unique_ids = list(dict.fromkeys(bid for bid in bookmark_ids if isinstance(bid, int) and bid > 0))
+    items = _fetch_selected_items(db, uid, unique_ids)
+    if not items or len(items) != len(unique_ids):
+        return None
+    current_hash = _snapshot_hash(items, include_notes=include_notes)
+    if current_hash != preview_hash:
+        return None
+
+    snapshot = []
+    for item in items:
+        entry = {
+            "title": " ".join((item["title"] or item["url"]).split())[:200],
+            "url": item["url"],
+        }
+        if include_notes and item.get("description"):
+            note = " ".join(item["description"].split())[:300]
+            if note:
+                entry["note"] = note
+        snapshot.append(entry)
+
+    raw_token = secrets.token_urlsafe(18)
+    current = (now_utc or utcnow()).replace(tzinfo=None)
+    expires_at = current + timedelta(days=SHARE_LINK_TTL_DAYS)
+    link = ShareLink(
+        user_id=uid,
+        token_hash=hash_share_token(raw_token),
+        items_json=json.dumps(snapshot, ensure_ascii=False),
+        include_notes=bool(include_notes),
+        expires_at=expires_at,
+        revoked_at=None,
+    )
+    db.add(link)
+    db.commit()
+    return {
+        "id": link.id,
+        "share_path": f"/share#{raw_token}",
+        "expires_at": expires_at.replace(tzinfo=UTC).isoformat(),
+        "item_count": len(snapshot),
+        "include_notes": bool(include_notes),
+    }
+
+
+def list_user_share_links(db, uid: int, *, now_utc: datetime | None = None, limit: int = 50) -> list[dict]:
+    """List owner's share links (dashboard + Telegram created) without leaking raw tokens."""
+    current = (now_utc or utcnow()).replace(tzinfo=None)
+    rows = db.scalars(
+        select(ShareLink)
+        .where(ShareLink.user_id == uid)
+        .order_by(ShareLink.created_at.desc(), ShareLink.id.desc())
+        .limit(limit)
+    ).all()
+    result = []
+    for row in rows:
+        try:
+            items = json.loads(row.items_json or "[]")
+        except ValueError:
+            items = []
+        if row.revoked_at is not None:
+            status = "revoked"
+        elif row.expires_at <= current:
+            status = "expired"
+        else:
+            status = "active"
+        result.append(
+            {
+                "id": row.id,
+                "item_count": len(items),
+                "items": items,
+                "include_notes": bool(row.include_notes),
+                "created_at": row.created_at.replace(tzinfo=UTC).isoformat(),
+                "expires_at": row.expires_at.replace(tzinfo=UTC).isoformat(),
+                "revoked_at": row.revoked_at.replace(tzinfo=UTC).isoformat() if row.revoked_at else None,
+                "status": status,
+            }
+        )
+    return result
+
+
+def revoke_user_share_link(db, uid: int, share_id: int, *, now_utc: datetime | None = None) -> bool:
+    link = db.scalar(select(ShareLink).where(ShareLink.id == share_id, ShareLink.user_id == uid))
+    if link is None:
+        return False
+    if link.revoked_at is None:
+        link.revoked_at = (now_utc or utcnow()).replace(tzinfo=None)
+        db.commit()
+    return True
+
+
+def import_shared_bookmarks(
+    db, uid: int, raw_token: str, *, index: int | None = None, now_utc: datetime | None = None
+) -> dict | None:
+    """Duplicate-safe save of one or all items from an active share link into uid's bookmarks."""
+    found = lookup_share_by_token(db, raw_token, now_utc=now_utc)
+    if found is None or not found["items"]:
+        return None
+    items = found["items"]
+    if index is not None:
+        if not (0 <= index < len(items)):
+            return None
+        targets = [items[index]]
+    else:
+        targets = items
+    saved = 0
+    existing = 0
+    failed = 0
+    for entry in targets:
+        try:
+            _, created = service.create_bookmark(
+                db,
+                uid,
+                entry["url"],
+                title=entry.get("title") or None,
+                description=entry.get("note") or None,
+            )
+        except service.ServiceError:
+            db.rollback()
+            failed += 1
+        else:
+            if created:
+                saved += 1
+            else:
+                existing += 1
+    return {"saved": saved, "existing": existing, "failed": failed}

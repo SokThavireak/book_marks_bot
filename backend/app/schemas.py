@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -77,3 +77,53 @@ class CategoryCreate(CategoryPatch):
 
 class ShareLookup(BaseModel):
     token: str = Field(min_length=16, max_length=128)
+
+
+class TimezoneUpdate(BaseModel):
+    timezone: str = Field(min_length=1, max_length=64)
+
+
+class ReminderPreviewRequest(BaseModel):
+    mode: Literal["1h", "tm", "countdown", "datetime"]
+    timezone: str | None = Field(default=None, max_length=64)
+    years: int = Field(default=0, ge=0, le=10)
+    months: int = Field(default=0, ge=0, le=120)
+    days: int = Field(default=0, ge=0, le=3650)
+    hours: int = Field(default=0, ge=0, le=8760)
+    minutes: int = Field(default=0, ge=0, le=525600)
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    month: int | None = Field(default=None, ge=1, le=12)
+    day: int | None = Field(default=None, ge=1, le=31)
+    hour: int | None = Field(default=None, ge=0, le=23)
+    minute: int | None = Field(default=None, ge=0, le=59)
+    fold: int = Field(default=0, ge=0, le=1)
+
+
+class ReminderScheduleRequest(BaseModel):
+    bookmark_id: int = Field(gt=0, le=MAX_ID)
+    epoch: int = Field(gt=0, le=99999999999)
+
+
+class BatchBookmarkCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    category_id: int | None = Field(default=None, gt=0, le=MAX_ID)
+
+
+class SharePreviewRequest(BaseModel):
+    bookmark_ids: list[int] = Field(min_length=1, max_length=100)
+    include_notes: bool = False
+
+
+class ShareCreateRequest(BaseModel):
+    bookmark_ids: list[int] = Field(min_length=1, max_length=100)
+    include_notes: bool = False
+    preview_hash: str = Field(min_length=16, max_length=64)
+
+
+class ShareImportRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=128)
+    index: int | None = Field(default=None, ge=0, le=500)
+
+
+class TopicAcceptRequest(BaseModel):
+    category_id: int | None = Field(default=None, gt=0, le=MAX_ID)

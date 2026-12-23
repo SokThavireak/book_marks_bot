@@ -1,5 +1,6 @@
 import os
 from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 from pathlib import Path
 from threading import Lock
@@ -14,7 +15,17 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, bot_reminders, bot_share, page_metadata, schemas, service, video_reader, webhook
+from . import (
+    auth,
+    bot_reminders,
+    bot_share,
+    page_metadata,
+    schemas,
+    service,
+    video_reader,
+    video_review,
+    webhook,
+)
 from .db import SessionLocal
 from .models import LoginCredential, User
 
@@ -120,6 +131,7 @@ def profile(db, user_id, raw):
         "id": user.id,
         "first_name": user.first_name,
         "username": credential.username if credential else user.username,
+        "timezone": user.timezone,
         "csrf_token": auth.csrf(raw),
     }
 
@@ -256,6 +268,88 @@ def add_bookmark(payload: schemas.BookmarkCreate, db: DB, session: Current):
     return item
 
 
+@api.post("/bookmarks/batch")
+def add_bookmarks_batch(payload: schemas.BatchBookmarkCreate, db: DB, session: Current):
+    from . import url_parser
+
+    raw_urls = []
+    for match in url_parser.URL_CANDIDATE.finditer(payload.text):
+        url = match.group().rstrip(".,;:!?'")
+        for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+            while url.endswith(closing) and url.count(closing) > url.count(opening):
+                url = url[:-1]
+        raw_urls.append(url)
+    share_links = []
+    seen_tokens = set()
+    # Also detect standalone bare-domain share URLs on individual lines.
+    for line in payload.text.splitlines():
+        is_share, tok = bot_share.extract_share_token_from_text(line)
+        if is_share and tok and tok not in seen_tokens:
+            seen_tokens.add(tok)
+            share_links.append({"url": f"/share#{tok}", "token": tok})
+
+    candidates = {}
+    failed = []
+    seen_overflow = set()
+    for url in raw_urls:
+        if bot_share.is_share_wrapper_url(url):
+            tok = bot_share.extract_share_token(url)
+            if tok and tok not in seen_tokens:
+                seen_tokens.add(tok)
+                share_links.append({"url": f"/share#{tok}", "token": tok})
+            continue
+        try:
+            normalized, _ = service.normalize_url(url)
+        except ValueError as exc:
+            failed.append({"url": url[:200], "reason": str(exc)})
+            continue
+        if normalized in candidates:
+            continue
+        if len(candidates) >= 20:
+            if normalized not in seen_overflow:
+                seen_overflow.add(normalized)
+                failed.append(
+                    {
+                        "url": url[:200],
+                        "reason": "Batch limit of 20 distinct links reached. Retry in another batch.",
+                    }
+                )
+            continue
+        candidates[normalized] = url
+
+    saved = []
+    existing = []
+    for url in candidates.values():
+        try:
+            item, created = service.create_bookmark(
+                db,
+                session.user_id,
+                url,
+                category_id=payload.category_id,
+                read_page_title=False,
+            )
+        except service.ServiceError as exc:
+            db.rollback()
+            failed.append({"url": url[:200], "reason": str(exc)})
+        else:
+            if created:
+                saved.append(item)
+            else:
+                existing.append(item)
+    return {
+        "saved": saved,
+        "existing": existing,
+        "failed": failed,
+        "share_links": share_links,
+        "counts": {
+            "saved": len(saved),
+            "existing": len(existing),
+            "failed": len(failed),
+            "share_links": len(share_links),
+        },
+    }
+
+
 @api.get("/bookmarks/{item_id}")
 def bookmark(item_id: ItemId, db: DB, session: Current):
     return service.get_bookmark(db, session.user_id, item_id)
@@ -365,6 +459,177 @@ def stats(db: DB, session: Current):
 @api.get("/notifications/reminders")
 def reminder_notifications(db: DB, session: Current):
     return {"items": bot_reminders.list_due_notifications(db, session.user_id)}
+
+
+@api.patch("/account/timezone")
+def update_timezone(payload: schemas.TimezoneUpdate, db: DB, session: Current):
+    parsed = bot_reminders.parse_timezone(payload.timezone)
+    if parsed is None:
+        raise HTTPException(422, "Invalid timezone. Example: Asia/Phnom_Penh or UTC+7.")
+    user = db.get(User, session.user_id)
+    user.timezone = parsed[0]
+    db.commit()
+    return {"timezone": user.timezone}
+
+
+@api.get("/reminders")
+def list_reminders(db: DB, session: Current):
+    user = db.get(User, session.user_id)
+    return {
+        "timezone": user.timezone if user else None,
+        "items": bot_reminders.list_upcoming_reminders(db, session.user_id),
+    }
+
+
+@api.post("/reminders/preview")
+def preview_reminder(payload: schemas.ReminderPreviewRequest, db: DB, session: Current):
+    user = db.get(User, session.user_id)
+    raw_tz = payload.timezone or (user.timezone if user else None)
+    if not raw_tz:
+        raise HTTPException(422, "Set your timezone first.")
+    parsed = bot_reminders.parse_timezone(raw_tz)
+    if parsed is None:
+        raise HTTPException(422, "Invalid timezone. Example: Asia/Phnom_Penh or UTC+7.")
+    tz_name = parsed[0]
+    is_ambiguous = False
+    offset_label = None
+    if payload.mode in {"1h", "tm"}:
+        target_utc = bot_reminders.compute_remind_at(payload.mode, tz_name)
+    elif payload.mode == "countdown":
+        values = {
+            "y": payload.years,
+            "m": payload.months,
+            "d": payload.days,
+            "h": payload.hours,
+            "n": payload.minutes,
+        }
+        try:
+            target_utc = bot_reminders.compute_custom_remind_at(values, tz_name)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    else:
+        if None in (payload.year, payload.month, payload.day, payload.hour, payload.minute):
+            raise HTTPException(422, "Choose year, month, day, hour, and minute.")
+        target_utc, local_dt, is_ambiguous, err = bot_reminders.resolve_local_datetime(
+            payload.year,
+            payload.month,
+            payload.day,
+            payload.hour,
+            payload.minute,
+            tz_name,
+            fold=payload.fold,
+        )
+        if err is not None:
+            raise HTTPException(422, err)
+        if is_ambiguous and local_dt is not None:
+            offset_label = f"{local_dt.tzname() or ''} ({bot_reminders._format_utc_offset(local_dt)})".strip()
+    epoch = int(target_utc.replace(tzinfo=UTC).timestamp())
+    return {
+        "remind_at": target_utc.replace(tzinfo=UTC).isoformat(),
+        "epoch": epoch,
+        "local_time": bot_reminders.format_local_time(target_utc, tz_name),
+        "timezone": tz_name,
+        "is_ambiguous": is_ambiguous,
+        "offset_label": offset_label,
+    }
+
+
+@api.post("/reminders", status_code=201)
+def schedule_reminder(payload: schemas.ReminderScheduleRequest, db: DB, session: Current):
+    remind_at = datetime.fromtimestamp(payload.epoch, UTC).replace(tzinfo=None)
+    current = bot_reminders.utcnow()
+    if remind_at <= current:
+        raise HTTPException(422, "That reminder time has already passed. Choose a future time.")
+    if remind_at - current > timedelta(days=bot_reminders.MAX_TOTAL_DAYS):
+        raise HTTPException(422, "Reminder cannot be more than 10 years in the future.")
+    row = bot_reminders.schedule_reminder(db, session.user_id, payload.bookmark_id, remind_at)
+    user = db.get(User, session.user_id)
+    tz_name = (user.timezone if user else None) or "UTC"
+    return {
+        "id": row.id,
+        "bookmark_id": row.bookmark_id,
+        "remind_at": row.remind_at.replace(tzinfo=UTC).isoformat(),
+        "local_time": bot_reminders.format_local_time(row.remind_at, tz_name),
+        "status": row.status,
+    }
+
+
+@api.delete("/reminders/{item_id}", status_code=204)
+def delete_reminder(item_id: ItemId, db: DB, session: Current):
+    service.get_bookmark(db, session.user_id, item_id)
+    bot_reminders.cancel_reminder(db, session.user_id, item_id)
+
+
+@api.post("/shares/preview")
+def preview_share(payload: schemas.SharePreviewRequest, db: DB, session: Current):
+    return bot_share.preview_dashboard_share(
+        db, session.user_id, payload.bookmark_ids, include_notes=payload.include_notes
+    )
+
+
+@api.post("/shares", status_code=201)
+def create_share(payload: schemas.ShareCreateRequest, db: DB, session: Current):
+    created = bot_share.create_dashboard_share(
+        db,
+        session.user_id,
+        payload.bookmark_ids,
+        include_notes=payload.include_notes,
+        preview_hash=payload.preview_hash,
+    )
+    if created is None:
+        raise HTTPException(
+            409,
+            "Some selected bookmarks changed or disappeared. Review the updated preview and confirm again.",
+        )
+    return created
+
+
+@api.get("/shares")
+def list_shares(db: DB, session: Current):
+    return {"items": bot_share.list_user_share_links(db, session.user_id)}
+
+
+@api.post("/shares/{item_id}/revoke", status_code=204)
+def revoke_share(item_id: ItemId, db: DB, session: Current):
+    if not bot_share.revoke_user_share_link(db, session.user_id, item_id):
+        raise HTTPException(404, "Shared link not found.")
+
+
+@api.post("/shares/import")
+def import_share(payload: schemas.ShareImportRequest, db: DB, session: Current):
+    result = bot_share.import_shared_bookmarks(
+        db, session.user_id, payload.token, index=payload.index
+    )
+    if result is None:
+        raise HTTPException(404, "This shared link is unavailable or has expired.")
+    return result
+
+
+@api.get("/topics")
+def pending_topics(db: DB, session: Current):
+    return {"items": video_review.list_pending_reviews(db, session.user_id)}
+
+
+@api.post("/topics/{token}/accept")
+def accept_topic(
+    token: Annotated[str, PathParam(min_length=8, max_length=64)],
+    payload: schemas.TopicAcceptRequest,
+    db: DB,
+    session: Current,
+):
+    folder = video_review.accept_video_review(
+        db, session.user_id, token, category_id=payload.category_id
+    )
+    return {"folder": folder}
+
+
+@api.post("/topics/{token}/skip", status_code=204)
+def skip_topic(
+    token: Annotated[str, PathParam(min_length=8, max_length=64)],
+    db: DB,
+    session: Current,
+):
+    video_review.dismiss_video_review(db, session.user_id, token)
 
 
 @api.post("/shares/lookup")

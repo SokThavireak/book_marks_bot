@@ -1129,3 +1129,138 @@ def test_f3_share_link_bot_paste_deep_link_copy_duplicate_safe_save_and_no_wrapp
         b1_bob = next(it for it in bob_items if it["url"] == "https://example.org/bundle-1")
         assert b1_bob["title"] == "Bob Custom Title"
         assert b1_bob["description"] == "Bob Private Note"
+
+
+# ---- Dashboard Parity APIs (F1, F2, F3 + Manage Shares + ShareView Import + Pending Topics) ----
+
+
+def test_dashboard_parity_f1_f2_f3_topics_and_owner_isolation(env, monkeypatch):
+    from datetime import datetime
+
+    from app import main, video_review
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "SessionLocal", env)
+    monkeypatch.setenv("DASHBOARD_URL", "http://localhost:8000")
+    frozen = datetime(2026, 12, 23, 3, 59, 0)
+    monkeypatch.setattr(bot_reminders, "utcnow", lambda: frozen)
+
+    alice_client = TestClient(main.app)
+    bob_client = TestClient(main.app)
+    a_me = alice_client.post("/api/v1/auth/login", json={"username": "alice", "password": PASSWORD}).json()
+    b_me = bob_client.post("/api/v1/auth/login", json={"username": "bob", "password": PASSWORD}).json()
+    a_hdr = {"X-CSRF-Token": a_me["csrf_token"]}
+    b_hdr = {"X-CSRF-Token": b_me["csrf_token"]}
+
+    # F2 Batch Save: 23 distinct URLs -> 20 saved + 3 overflow failed (not silently dropped)
+    urls_23 = "\n".join(f"https://example.org/batch-{i}" for i in range(1, 24))
+    batch_res = alice_client.post(
+        "/api/v1/bookmarks/batch",
+        json={"text": f"Check these:\n{urls_23}\nhttps://example.org/batch-1"},
+        headers=a_hdr,
+    )
+    assert batch_res.status_code == 200
+    batch_data = batch_res.json()
+    assert batch_data["counts"]["saved"] == 20
+    assert batch_data["counts"]["existing"] == 0
+    assert batch_data["counts"]["failed"] == 3
+    assert all("limit of 20" in f["reason"].lower() for f in batch_data["failed"])
+
+    # Re-submitting existing URLs reports existing without duplicating
+    batch2 = alice_client.post(
+        "/api/v1/bookmarks/batch",
+        json={"text": "https://example.org/batch-1\nhttps://example.org/batch-2"},
+        headers=a_hdr,
+    ).json()
+    assert batch2["counts"]["saved"] == 0 and batch2["counts"]["existing"] == 2
+    b1_id = batch_data["saved"][0]["id"]
+    b2_id = batch_data["saved"][1]["id"]
+
+    # F1 Timezone + Preview (1h, tm, countdown, datetime) + Schedule + Reschedule + Cancel
+    assert alice_client.patch("/api/v1/account/timezone", json={"timezone": "UTC+7"}, headers=a_hdr).json()["timezone"] == "UTC+07:00"
+    p_dt = alice_client.post(
+        "/api/v1/reminders/preview",
+        json={"mode": "datetime", "year": 2026, "month": 12, "day": 24, "hour": 9, "minute": 0},
+        headers=a_hdr,
+    )
+    assert p_dt.status_code == 200
+    assert "Dec 24, 2026 at 09:00 AM (UTC+07:00)" in p_dt.json()["local_time"]
+    p_cd = alice_client.post(
+        "/api/v1/reminders/preview",
+        json={"mode": "countdown", "years": 1, "months": 1},
+        headers=a_hdr,
+    )
+    assert p_cd.status_code == 200
+
+    # Confirm schedules reminder; Bob cannot schedule/delete on Alice's bookmark
+    sched = alice_client.post(
+        "/api/v1/reminders", json={"bookmark_id": b1_id, "epoch": p_dt.json()["epoch"]}, headers=a_hdr
+    )
+    assert sched.status_code == 201
+    assert bob_client.post(
+        "/api/v1/reminders", json={"bookmark_id": b1_id, "epoch": p_dt.json()["epoch"]}, headers=b_hdr
+    ).status_code == 404
+    upcoming = alice_client.get("/api/v1/reminders").json()["items"]
+    assert len(upcoming) == 1 and upcoming[0]["bookmark_id"] == b1_id
+    assert alice_client.delete(f"/api/v1/reminders/{b1_id}", headers=a_hdr).status_code == 204
+    assert alice_client.get("/api/v1/reminders").json()["items"] == []
+
+    # F3 Dashboard Share Preview (notes off) + Stale 409 check + Create + Manage + Batch recognize + Signed-in Import
+    prev = alice_client.post(
+        "/api/v1/shares/preview", json={"bookmark_ids": [b1_id, b2_id], "include_notes": False}, headers=a_hdr
+    ).json()
+    assert len(prev["items"]) == 2
+    # Stale preview_hash rejected with 409
+    assert alice_client.post(
+        "/api/v1/shares",
+        json={"bookmark_ids": [b1_id, b2_id], "include_notes": False, "preview_hash": "0" * 64},
+        headers=a_hdr,
+    ).status_code == 409
+    created = alice_client.post(
+        "/api/v1/shares",
+        json={"bookmark_ids": [b1_id, b2_id], "include_notes": False, "preview_hash": prev["preview_hash"]},
+        headers=a_hdr,
+    )
+    assert created.status_code == 201
+    share_path = created.json()["share_path"]
+    raw_token = share_path.split("#", 1)[1]
+    share_id = created.json()["id"]
+
+    # Manage shared links lists it without leaking raw token
+    managed = alice_client.get("/api/v1/shares").json()["items"]
+    assert len(managed) == 1 and managed[0]["status"] == "active"
+    assert raw_token not in str(managed)
+
+    # Batch Save recognizes share link wrapper instead of saving it
+    rec_batch = bob_client.post(
+        "/api/v1/bookmarks/batch",
+        json={"text": f"http://localhost:8000{share_path}"},
+        headers=b_hdr,
+    ).json()
+    assert rec_batch["counts"]["saved"] == 0 and rec_batch["counts"]["share_links"] == 1
+
+    # Signed-in Bob imports one item then all items directly from ShareView (duplicate-safe)
+    imp1 = bob_client.post("/api/v1/shares/import", json={"token": raw_token, "index": 0}, headers=b_hdr).json()
+    assert imp1 == {"saved": 1, "existing": 0, "failed": 0}
+    imp_all = bob_client.post("/api/v1/shares/import", json={"token": raw_token}, headers=b_hdr).json()
+    assert imp_all == {"saved": 1, "existing": 1, "failed": 0}
+
+    # Bob cannot revoke Alice's share link; Alice revokes -> lookup & import return 404
+    assert bob_client.post(f"/api/v1/shares/{share_id}/revoke", headers=b_hdr).status_code == 404
+    assert alice_client.post(f"/api/v1/shares/{share_id}/revoke", headers=a_hdr).status_code == 204
+    assert alice_client.post("/api/v1/shares/lookup", json={"token": raw_token}).status_code == 404
+
+    # Pending /topics video review queue: owner-scoped accept & skip
+    with env() as db:
+        alice_u = service.get_or_create_user(db, 101)
+        _, _, draft_rev = video_review.capture_video(
+            db, alice_u.id, "https://www.tiktok.com/@coder/video/1234567890", title="Python Clip"
+        )
+        pub = video_review.publish_video_review(
+            db, alice_u.id, draft_rev["token"], summary="Python lesson", category_name="Programming", basis="Transcript"
+        )
+    assert len(alice_client.get("/api/v1/topics").json()["items"]) == 1
+    assert len(bob_client.get("/api/v1/topics").json()["items"]) == 0
+    acc = alice_client.post(f"/api/v1/topics/{pub['token']}/accept", json={}, headers=a_hdr)
+    assert acc.status_code == 200 and acc.json()["folder"] == "Programming"
+    assert alice_client.get("/api/v1/topics").json()["items"] == []

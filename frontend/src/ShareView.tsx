@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, Copy, ExternalLink, Send } from "lucide-react";
-import { shareBotDeepLink, type SharedBundle } from "./api";
+import { ArrowLeft, BookmarkPlus, Check, Copy, ExternalLink, Send } from "lucide-react";
+import { api, authenticate, shareBotDeepLink, type Profile, type SharedBundle } from "./api";
 import { Logo } from "./common";
 
 const envBotUsername =
@@ -21,11 +21,21 @@ export function ShareView() {
 
 function ShareViewContent({ token }: { token: string }) {
   const [bundle, setBundle] = useState<SharedBundle | null>(null);
+  const [viewer, setViewer] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(Boolean(token));
   const [error, setError] = useState(
     token ? "" : "This shared link is missing its token.",
   );
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [savedStatus, setSavedStatus] = useState<Record<number, "saved" | "existing">>({});
+  const [saveAllMessage, setSaveAllMessage] = useState("");
+  const [savingAll, setSavingAll] = useState(false);
+
+  useEffect(() => {
+    authenticate()
+      .then(setViewer)
+      .catch(() => setViewer(null));
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -89,6 +99,41 @@ function ShareViewContent({ token }: { token: string }) {
     }
   }
 
+  async function saveOne(index: number) {
+    try {
+      const res = await api<{ saved: number; existing: number; failed: number }>(
+        "/shares/import",
+        "POST",
+        { token, index },
+      );
+      setSavedStatus((prev) => ({
+        ...prev,
+        [index]: res.saved > 0 ? "saved" : "existing",
+      }));
+    } catch (e) {
+      setSaveAllMessage((e as Error).message);
+    }
+  }
+
+  async function saveAll() {
+    setSavingAll(true);
+    setSaveAllMessage("");
+    try {
+      const res = await api<{ saved: number; existing: number; failed: number }>(
+        "/shares/import",
+        "POST",
+        { token },
+      );
+      setSaveAllMessage(
+        `${res.saved} saved · ${res.existing} already in your bookmarks.`,
+      );
+    } catch (e) {
+      setSaveAllMessage((e as Error).message);
+    } finally {
+      setSavingAll(false);
+    }
+  }
+
   const deepLink = shareBotDeepLink(
     bundle?.bot_username || envBotUsername,
     token,
@@ -106,12 +151,23 @@ function ShareViewContent({ token }: { token: string }) {
               <ArrowLeft size={15} aria-hidden="true" />
               <span>Back</span>
             </button>
+            {bundle && viewer && (
+              <button
+                type="button"
+                className="shareBtn sharePrimary"
+                disabled={savingAll}
+                onClick={() => void saveAll()}
+              >
+                <BookmarkPlus size={15} aria-hidden="true" />
+                <span>{savingAll ? "Saving…" : "Save all"}</span>
+              </button>
+            )}
             {bundle && deepLink && (
               <a
                 href={deepLink}
                 target="_blank"
                 rel="noreferrer"
-                className="shareBtn sharePrimary"
+                className={viewer ? "shareBtn" : "shareBtn sharePrimary"}
               >
                 <Send size={15} aria-hidden="true" />
                 <span>Save via bot</span>
@@ -146,6 +202,11 @@ function ShareViewContent({ token }: { token: string }) {
                 {!deepLink &&
                   " Paste this page URL in your private Telegram bot chat to save links to your bookmarks."}
               </p>
+              {saveAllMessage && (
+                <p className="shareStatus" role="status">
+                  {saveAllMessage}
+                </p>
+              )}
             </div>
             <ul className="shareList">
               {bundle.items.map((item, index) => (
@@ -163,12 +224,35 @@ function ShareViewContent({ token }: { token: string }) {
                     <span className="shareItemUrl">{item.url}</span>
                     {item.note && <p className="shareItemNote">{item.note}</p>}
                   </div>
-                  <button
-                    type="button"
-                    className="shareCopyBtn"
-                    aria-label={`Copy link for ${item.title}`}
-                    onClick={() => void copyUrl(item.url, index)}
-                  >
+                  <div className="shareItemBtns">
+                    {viewer && (
+                      <button
+                        type="button"
+                        className="shareCopyBtn"
+                        aria-label={`Save ${item.title} to your bookmarks`}
+                        onClick={() => void saveOne(index)}
+                      >
+                        {savedStatus[index] === "saved" ? (
+                          <>
+                            <Check size={14} aria-hidden="true" />
+                            <span>Saved</span>
+                          </>
+                        ) : savedStatus[index] === "existing" ? (
+                          <span>Already saved</span>
+                        ) : (
+                          <>
+                            <BookmarkPlus size={14} aria-hidden="true" />
+                            <span>Save</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="shareCopyBtn"
+                      aria-label={`Copy link for ${item.title}`}
+                      onClick={() => void copyUrl(item.url, index)}
+                    >
                     {copiedIndex === index ? (
                       <>
                         <Check size={14} aria-hidden="true" />
@@ -181,6 +265,7 @@ function ShareViewContent({ token }: { token: string }) {
                       </>
                     )}
                   </button>
+                  </div>
                 </li>
               ))}
             </ul>

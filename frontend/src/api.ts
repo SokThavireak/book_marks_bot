@@ -39,7 +39,58 @@ export interface Profile {
   id: number;
   first_name: string | null;
   username: string | null;
+  timezone?: string | null;
   csrf_token: string;
+}
+export interface UpcomingReminder {
+  id: number;
+  bookmark_id: number;
+  title: string;
+  url: string;
+  remind_at: string;
+  local_time: string;
+  status: string;
+}
+export interface ReminderPreview {
+  remind_at: string;
+  epoch: number;
+  local_time: string;
+  timezone: string;
+  is_ambiguous: boolean;
+  offset_label: string | null;
+}
+export interface BatchSaveResult {
+  saved: Bookmark[];
+  existing: Bookmark[];
+  failed: { url: string; reason: string }[];
+  share_links: { url: string; token: string }[];
+  counts: { saved: number; existing: number; failed: number; share_links: number };
+}
+export interface SharePreviewResult {
+  items: { id: number; title: string; url: string; note?: string }[];
+  removed_count: number;
+  include_notes: boolean;
+  preview_hash: string;
+}
+export interface ManagedShareLink {
+  id: number;
+  item_count: number;
+  items: SharedItem[];
+  include_notes: boolean;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  status: "active" | "expired" | "revoked";
+}
+export interface PendingTopicReview {
+  bookmark_id: number;
+  token: string;
+  state: string;
+  category_name: string | null;
+  summary: string | null;
+  basis: string | null;
+  title: string;
+  url: string;
 }
 export interface Stats {
   total: number;

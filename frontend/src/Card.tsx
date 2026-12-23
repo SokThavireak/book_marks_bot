@@ -18,6 +18,7 @@ import {
   Folder,
   Trash2,
   CalendarDays,
+  Clock,
 } from "lucide-react";
 import { type Bookmark, type Category } from "./api";
 import { categoryPath, folderKey } from "./categoryFolders";
@@ -38,6 +39,10 @@ const themes = [
 export function Card({
   item,
   category,
+  selected,
+  onToggleSelect,
+  reminderTime,
+  onRemind,
   onOpenFolder,
   onFilterSource,
   onFilterTag,
@@ -51,6 +56,10 @@ export function Card({
 }: {
   item: Bookmark;
   category?: Category;
+  selected?: boolean;
+  onToggleSelect?: () => void;
+  reminderTime?: string;
+  onRemind?: () => void;
   onOpenFolder: (key: string) => void;
   onFilterSource: (key: string) => void;
   onFilterTag: (id: string) => void;
@@ -87,8 +96,17 @@ export function Card({
   const video = videoPreview(item.url);
   const folderPath = category ? categoryPath(category.name) : [];
   return (
-    <article className={"card " + theme.color}>
+    <article className={"card " + theme.color + (selected ? " cardSelected" : "")}>
       <div className="cardtop">
+        {onToggleSelect && (
+          <input
+            type="checkbox"
+            className="cardCheck"
+            checked={Boolean(selected)}
+            onChange={onToggleSelect}
+            aria-label={"Select " + item.title}
+          />
+        )}
         <span className="siteicon">
           <Icon size={21} />
         </span>
@@ -146,6 +164,12 @@ export function Card({
                 <Folder />
                 Change category
               </button>
+              {onRemind && (
+                <button onClick={onRemind}>
+                  <Clock />
+                  Remind me
+                </button>
+              )}
               <button className="danger" onClick={onDelete}>
                 <Trash2 />
                 Delete bookmark
@@ -218,14 +242,28 @@ export function Card({
         </button>
       </div>
       <footer>
-        <CalendarDays size={13} />
-        <time dateTime={item.created_at}>
-          {date.toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })}
-        </time>
+        <span className="cardDate">
+          <CalendarDays size={13} />
+          <time dateTime={item.created_at}>
+            {date.toLocaleDateString(undefined, {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })}
+          </time>
+        </span>
+        {onRemind && (
+          <button
+            type="button"
+            className={"cardRemindBtn" + (reminderTime ? " active" : "")}
+            onClick={onRemind}
+            title={reminderTime ? `Scheduled: ${reminderTime}` : "Set a reminder"}
+            aria-label={"Remind me for " + item.title}
+          >
+            <Clock size={13} aria-hidden="true" />
+            <span>{reminderTime ? "Reminder set" : "Remind me"}</span>
+          </button>
+        )}
       </footer>
     </article>
   );

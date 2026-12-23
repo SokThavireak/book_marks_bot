@@ -1206,6 +1206,261 @@ dialog::backdrop,
     align-self: flex-start;
   }
 }
+.shareItemBtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.shareStatus {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--primary);
+}
+.parityBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.parityToolBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+}
+.parityToolBtn:hover {
+  background: var(--soft);
+}
+.selectionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--primary);
+  background: var(--highlight);
+  font-size: 13px;
+}
+.selectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.selectionActions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 560;
+}
+.selectionActions button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.cardCheck {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cardSelected {
+  outline: 2px solid var(--primary);
+}
+.card footer {
+  justify-content: space-between;
+}
+.cardDate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cardRemindBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.cardRemindBtn:hover,
+.cardRemindBtn.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--highlight);
+}
+.parityBox {
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  font-size: 13px;
+  display: grid;
+  gap: 6px;
+}
+.parityConfirmBox {
+  border-color: var(--primary);
+  background: var(--highlight);
+}
+.parityMuted {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+.parityRowBetween {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.parityLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 560;
+}
+.parityTabs {
+  display: flex;
+  gap: 6px;
+}
+.parityTabs button {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 560;
+}
+.parityTabs button.selected {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.parityChipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.parityChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.parityChip:hover {
+  background: var(--soft);
+}
+.parityGrid5 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+  gap: 8px;
+}
+.parityGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.parityCheckbox {
+  display: flex !important;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500 !important;
+}
+.parityCheckbox input {
+  width: auto !important;
+}
+.parityList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.parityListItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.parityListItem.parityCol {
+  flex-direction: column;
+  align-items: stretch;
+}
+.parityItemMain {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  word-break: break-word;
+}
+.parityItemBtns {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.parityItemBtns button {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.paritySubList {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  display: grid;
+  gap: 3px;
+}
+.parityStatus {
+  text-transform: capitalize;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.parityStatus.active {
+  color: #137333;
+  background: #e6f4ea;
+}
+.parityStatus.revoked,
+.parityStatus.expired {
+  color: #b72e32;
+  background: #fce8e6;
+}
 .mobile,
 .scrim {
   display: none;
