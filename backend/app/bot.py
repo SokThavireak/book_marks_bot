@@ -633,37 +633,73 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
     if match := re.fullmatch(r"rm:menu:([1-9][0-9]{0,17})", action):
         text, rows = bot_reminders.menu_response(db, uid, int(match[1]))
         return Response(text, rows)
+    if match := re.fullmatch(r"rm:cmenu:([1-9][0-9]{0,17}):(y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+        text, rows = bot_reminders.custom_menu_response(db, uid, int(match[1]), match[2])
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:uchoose:([1-9][0-9]{0,17}):([ymdhn]):(y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+        text, rows = bot_reminders.unit_action_menu(db, uid, int(match[1]), match[2], match[3])
+        return Response(text, rows)
+    if match := re.fullmatch(r"rm:unit:([1-9][0-9]{0,17}):([ymdhn]):(y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+        item_id, unit, spec = int(match[1]), match[2], match[3]
+        service.get_bookmark(db, uid, item_id)
+        return Response(bot_reminders.unit_prompt_response(item_id, unit, spec), force_reply=True)
+    if match := re.fullmatch(r"rm:ureply:([1-9][0-9]{0,17}):([ymdhn]):(y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
+        item_id, unit, spec = int(match[1]), match[2], match[3]
+        service.get_bookmark(db, uid, item_id)
+        val, err = bot_reminders.parse_unit_value(unit, argument)
+        if err is not None:
+            return Response(bot_reminders.unit_prompt_response(item_id, unit, spec, err), force_reply=True)
+        values = bot_reminders.parse_offset_spec(spec) or bot_reminders.parse_offset_spec(bot_reminders.ZERO_SPEC)
+        values[unit] = val
+        new_spec = bot_reminders.format_offset_spec(values)
+        text, rows = bot_reminders.custom_menu_response(db, uid, item_id, new_spec)
+        return Response(text, rows)
     if match := re.fullmatch(r"rm:pick:([1-9][0-9]{0,17}):(1h|tm)", action):
         text, rows = bot_reminders.confirmation_response(db, uid, int(match[1]), match[2])
         return Response(text, rows)
-    if match := re.fullmatch(r"rm:tz:([1-9][0-9]{0,17}):(1h|tm):(.{1,64})", action):
+    if match := re.fullmatch(r"rm:tz:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6}):(.{1,64})", action):
         item_id, choice, raw_tz = int(match[1]), match[2], match[3]
+        if raw_tz.isdigit() and 0 <= int(raw_tz) < len(bot_reminders.QUICK_TIMEZONES):
+            raw_tz = bot_reminders.QUICK_TIMEZONES[int(raw_tz)][0]
         parsed = bot_reminders.parse_timezone(raw_tz)
         if parsed is None:
             return Response("Unrecognized timezone. Please try again.")
         user.timezone = parsed[0]
         db.commit()
-        text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
+        if choice.startswith("c:"):
+            text, rows = bot_reminders.custom_menu_response(db, uid, item_id, choice[2:])
+        else:
+            text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
         return Response(text, rows)
-    if match := re.fullmatch(r"rm:tzask:([1-9][0-9]{0,17}):(1h|tm)", action):
+    if match := re.fullmatch(r"rm:tzask:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
         item_id, choice = int(match[1]), match[2]
         service.get_bookmark(db, uid, item_id)
-        return Response(f"{bot_reminders.TIMEZONE_PROMPT}\nReminder #{item_id}:{choice}", force_reply=True)
-    if match := re.fullmatch(r"rm:tzreply:([1-9][0-9]{0,17}):(1h|tm)", action):
+        return Response(bot_reminders.timezone_prompt_response(item_id, choice), force_reply=True)
+    if match := re.fullmatch(r"rm:tzreply:([1-9][0-9]{0,17}):(1h|tm|c:y\d{1,2}m\d{1,3}d\d{1,4}h\d{1,4}n\d{1,6})", action):
         item_id, choice = int(match[1]), match[2]
         parsed = bot_reminders.parse_timezone(argument)
         if parsed is None:
             return Response(
-                f"{bot_reminders.TIMEZONE_PROMPT}\nReminder #{item_id}:{choice}\n\nInvalid timezone. Example: Asia/Phnom_Penh or UTC+7.",
+                bot_reminders.timezone_prompt_response(
+                    item_id, choice, "Invalid timezone. Example: Asia/Phnom_Penh or UTC+7."
+                ),
                 force_reply=True,
             )
         user.timezone = parsed[0]
         db.commit()
-        text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
+        if choice.startswith("c:"):
+            text, rows = bot_reminders.custom_menu_response(db, uid, item_id, choice[2:])
+        else:
+            text, rows = bot_reminders.confirmation_response(db, uid, item_id, choice)
         return Response(text, rows)
     if match := re.fullmatch(r"rm:confirm:([1-9][0-9]{0,17}):([0-9]{9,12})", action):
         item_id, epoch = int(match[1]), int(match[2])
         remind_at = datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None)
+        if remind_at <= bot_reminders.utcnow():
+            return Response(
+                "That reminder time has already passed. Please choose a new time.",
+                [[button("⏰ Choose reminder time", f"rm:menu:{item_id}"), button("Back", f"card:{item_id}")]],
+            )
         bot_reminders.schedule_reminder(db, uid, item_id, remind_at)
         item = service.get_bookmark(db, uid, item_id)
         when = bot_reminders.format_local_time(remind_at, user.timezone or "UTC")
@@ -1007,11 +1043,16 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 action, argument = f"bookmark-tag-reply:{item_id}", text.strip()
             elif prompt.startswith(NEW_TAG_PROMPT):
                 action, argument = "newtag", text.strip()
-            elif prompt.startswith(bot_reminders.TIMEZONE_PROMPT + "\nReminder #"):
-                spec = prompt.split("\n", 2)[1].removeprefix("Reminder #")
-                if ":" in spec:
-                    item_id, choice = spec.split(":", 1)
+            elif prompt.startswith(bot_reminders.TIMEZONE_PROMPT + "\n"):
+                parsed_tz_reply = bot_reminders.parse_timezone_prompt_reply(prompt)
+                if parsed_tz_reply is not None:
+                    item_id, choice = parsed_tz_reply
                     action, argument = f"rm:tzreply:{item_id}:{choice}", text.strip()
+            elif prompt.startswith(bot_reminders.UNIT_PROMPT_PREFIX):
+                parsed_unit_reply = bot_reminders.parse_unit_prompt_reply(prompt)
+                if parsed_unit_reply is not None:
+                    item_id, unit, offset_spec = parsed_unit_reply
+                    action, argument = f"rm:ureply:{item_id}:{unit}:{offset_spec}", text.strip()
             elif prompt.startswith(bot_video.CREATE_PROMPT + "\n"):
                 token = prompt.split("\n", 2)[1]
                 action, argument = f"vr-folder-reply:{token}", text.strip()
@@ -1056,7 +1097,13 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             result.rows = rows
     markup = InlineKeyboardMarkup(result.rows) if result.rows else None
     if result.force_reply:
-        markup = ForceReply(input_field_placeholder="Folder name")
+        if result.text.startswith(bot_reminders.UNIT_PROMPT_PREFIX):
+            placeholder = "Enter a number"
+        elif result.text.startswith(bot_reminders.TIMEZONE_PROMPT):
+            placeholder = "Asia/Phnom_Penh or UTC+7"
+        else:
+            placeholder = "Folder name"
+        markup = ForceReply(input_field_placeholder=placeholder)
     options = {"reply_markup": markup, "disable_web_page_preview": True}
     if result.parse_mode:
         options["parse_mode"] = result.parse_mode

@@ -47,6 +47,14 @@ export interface Stats {
   favorites: number;
   uncategorized: number;
 }
+export interface ReminderNotification {
+  id: number;
+  bookmark_id: number;
+  title: string;
+  url: string;
+  remind_at: string;
+  status: string;
+}
 
 let csrf = "";
 let accountId: number | undefined;
@@ -153,4 +161,41 @@ export function bookmarkQuery(
   if (source) params.set("source", source);
   if (tagId) params.set("tag_id", tagId);
   return params.toString();
+}
+export function reminderMarkerKey(
+  item: Pick<ReminderNotification, "id" | "remind_at">,
+) {
+  return `${item.id}:${item.remind_at}`;
+}
+export function reminderStorageKey(userId: number) {
+  return `reminders_read_u${userId}`;
+}
+export function readReminderMarkers(
+  userId: number,
+  storage: Pick<Storage, "getItem"> = localStorage,
+): Set<string> {
+  try {
+    const raw = storage.getItem(reminderStorageKey(userId));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((v): v is string => typeof v === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+export function saveReminderMarkers(
+  userId: number,
+  markers: Iterable<string>,
+  storage: Pick<Storage, "setItem"> = localStorage,
+) {
+  try {
+    storage.setItem(
+      reminderStorageKey(userId),
+      JSON.stringify([...new Set(markers)].slice(-200)),
+    );
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
 }

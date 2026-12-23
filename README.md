@@ -162,3 +162,6 @@ See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTUR
    # Or run a single sweep and exit:
    PYTHONPATH=backend .venv/Scripts/python -m app.reminder_worker --once
    ```
+4. **Custom reminder offsets & dashboard notifications**:
+   - In Telegram, **Remind me** offers **In 1 hour**, **Tomorrow morning**, and custom **Year / Month / Day / Hr / Min** units (cumulative across units, with per-unit **Edit / Cancel / Back**, end-of-month calendar clamping, timezone onboarding, and explicit confirmation).
+   - On the dashboard, the toolbar bell polls owner-only due reminders (`GET /api/v1/notifications/reminders`, including scheduled, sent, and failed due deliveries) automatically and on tab return. Dismiss/read state is stored per account in browser `localStorage` (`reminders_read_u<user_id>`) keyed by reminder ID and due timestamp so dismissing never cancels queued Telegram delivery.

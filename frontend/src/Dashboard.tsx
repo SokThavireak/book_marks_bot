@@ -31,14 +31,21 @@ import {
   LogOut,
   Check,
   FolderPlus,
+  Bell,
+  X,
+  ExternalLink,
 } from "lucide-react";
 import {
   api,
   bookmarkQuery,
+  readReminderMarkers,
+  reminderMarkerKey,
+  saveReminderMarkers,
   type Profile,
   type Bookmark,
   type Category,
   type NewFolderSuggestion,
+  type ReminderNotification,
   type SourceGroup,
   type Stats,
 } from "./api";
@@ -113,8 +120,54 @@ export function Dashboard({
     [addingTag, setAddingTag] = useState(false),
     [tagName, setTagName] = useState(""),
     [tagError, setTagError] = useState("");
+  const [dueReminders, setDueReminders] = useState<ReminderNotification[]>([]),
+    [readMarkers, setReadMarkers] = useState<Set<string>>(() =>
+      readReminderMarkers(user.id),
+    ),
+    [bellOpen, setBellOpen] = useState(false);
   const delayed = useDebounce(search),
-    searchRef = useRef<HTMLInputElement>(null);
+    searchRef = useRef<HTMLInputElement>(null),
+    bellRef = useRef<HTMLDivElement>(null);
+  const unreadReminders = useMemo(
+    () => dueReminders.filter((item) => !readMarkers.has(reminderMarkerKey(item))),
+    [dueReminders, readMarkers],
+  );
+  useEffect(() => {
+    setReadMarkers(readReminderMarkers(user.id));
+  }, [user.id]);
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(event.target as Node)) {
+        setBellOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setBellOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [bellOpen]);
+  function dismissReminder(item: ReminderNotification) {
+    setReadMarkers((current) => {
+      const next = new Set(current);
+      next.add(reminderMarkerKey(item));
+      saveReminderMarkers(user.id, next);
+      return next;
+    });
+  }
+  function markAllRemindersRead() {
+    setReadMarkers((current) => {
+      const next = new Set(current);
+      for (const item of dueReminders) next.add(reminderMarkerKey(item));
+      saveReminderMarkers(user.id, next);
+      return next;
+    });
+  }
   const label = user.first_name || user.username || "Telegram user";
   const folders = useMemo(
     () => categoryFolders(categories),
@@ -175,17 +228,25 @@ export function Dashboard({
       summaryPending = true;
       const signal = requestSignal();
       try {
-        const [cats, sourceGroups, availableTags, summary] = await Promise.all([
-          api<Category[]>("/categories", "GET", undefined, signal),
-          api<SourceGroup[]>("/sources", "GET", undefined, signal),
-          api<Bookmark["tags"]>("/tags", "GET", undefined, signal),
-          api<Stats>("/stats", "GET", undefined, signal),
-        ]);
+        const [cats, sourceGroups, availableTags, summary, remindersResult] =
+          await Promise.all([
+            api<Category[]>("/categories", "GET", undefined, signal),
+            api<SourceGroup[]>("/sources", "GET", undefined, signal),
+            api<Bookmark["tags"]>("/tags", "GET", undefined, signal),
+            api<Stats>("/stats", "GET", undefined, signal),
+            api<{ items: ReminderNotification[] }>(
+              "/notifications/reminders",
+              "GET",
+              undefined,
+              signal,
+            ).catch(() => ({ items: [] })),
+          ]);
         if (lifetime.signal.aborted) return;
         setCategories(cats);
         setSources(sourceGroups);
         setTags(availableTags);
         setStats(summary);
+        setDueReminders(remindersResult.items);
       } catch (error) {
         if (!lifetime.signal.aborted && reportError) setToast((error as Error).message);
       } finally {
@@ -436,6 +497,90 @@ export function Dashboard({
               <Plus size={17} />
               <span>{tr(lang, "addBookmark")}</span>
             </button>
+            <div className="bellWrap" ref={bellRef}>
+              <button
+                type="button"
+                className="icon bellBtn"
+                aria-label={
+                  unreadReminders.length
+                    ? `${unreadReminders.length} due reminders`
+                    : "Due reminders"
+                }
+                aria-expanded={bellOpen}
+                aria-controls="reminder-notifications"
+                onClick={() => setBellOpen((open) => !open)}
+              >
+                <Bell size={17} aria-hidden="true" />
+                {unreadReminders.length > 0 && (
+                  <span className="bellBadge" aria-hidden="true">
+                    {unreadReminders.length > 99 ? "99+" : unreadReminders.length}
+                  </span>
+                )}
+              </button>
+              {bellOpen && (
+                <section
+                  id="reminder-notifications"
+                  className="notifPanel"
+                  role="region"
+                  aria-label="Due reminders"
+                >
+                  <div className="notifHead">
+                    <strong>Due reminders</strong>
+                    <div className="notifHeadActions">
+                      {unreadReminders.length > 0 && (
+                        <button
+                          type="button"
+                          className="notifClear"
+                          onClick={markAllRemindersRead}
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon"
+                        aria-label="Close reminders"
+                        onClick={() => setBellOpen(false)}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+                  {unreadReminders.length === 0 ? (
+                    <p className="notifEmpty">No due reminders.</p>
+                  ) : (
+                    <ul className="notifList">
+                      {unreadReminders.map((item) => (
+                        <li key={reminderMarkerKey(item)} className="notifItem">
+                          <div className="notifBody">
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="notifLink"
+                            >
+                              <span>{item.title}</span>
+                              <ExternalLink size={12} aria-hidden="true" />
+                            </a>
+                            <span className="notifTime">
+                              {new Date(item.remind_at).toLocaleString()}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="notifDismiss"
+                            aria-label={`Dismiss reminder for ${item.title}`}
+                            onClick={() => dismissReminder(item)}
+                          >
+                            Dismiss
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+            </div>
             <button
               className="icon theme"
               aria-label={dark ? "Use light mode" : "Use dark mode"}

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import auth, page_metadata, schemas, service, video_reader, webhook
+from . import auth, bot_reminders, page_metadata, schemas, service, video_reader, webhook
 from .db import SessionLocal
 from .models import LoginCredential, User
 
@@ -360,6 +360,11 @@ def suggestions(db: DB, session: Current, url: str = Query(min_length=1, max_len
 @api.get("/stats")
 def stats(db: DB, session: Current):
     return service.stats(db, session.user_id)
+
+
+@api.get("/notifications/reminders")
+def reminder_notifications(db: DB, session: Current):
+    return {"items": bot_reminders.list_due_notifications(db, session.user_id)}
 
 
 @app.get("/health")

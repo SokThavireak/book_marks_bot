@@ -445,3 +445,225 @@ def test_f3_paged_preview_shows_all_splits_including_final_message_and_blocks_ol
     blocked, blocked_reply = send(callback=old_confirm)
     assert "older preview" in blocked.await_args.args[0].lower()
     blocked_reply.assert_not_awaited()
+
+
+# ---- F1 Extension: Custom offset builder & Dashboard due notifications ----
+
+
+def test_f1_custom_offset_builder_cumulative_change_cancel_and_placeholders(env):
+    reply, _ = send("https://docs.python.org/3/library/calendar.html", user=101)
+    buttons = [b for row in reply.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    remind_cb = next(b.callback_data for b in buttons if b.text == "⏰ Remind me")
+    item_id = int(remind_cb.split(":")[2])
+
+    # Menu shows Year, Month, Day, Hr, Min alongside In 1 hour and Tomorrow morning
+    menu_call, _ = send(callback=remind_cb, user=101)
+    menu_buttons = [b for row in menu_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    menu_labels = {b.text: b.callback_data for b in menu_buttons}
+    for label in ("In 1 hour", "Tomorrow morning", "Year", "Month", "Day", "Hr", "Min"):
+        assert label in menu_labels
+
+    # Tapping empty Year goes straight to numeric ForceReply with numeric placeholder & human-readable prompt
+    year_prompt_call, _ = send(callback=menu_labels["Year"], user=101)
+    year_prompt_text = year_prompt_call.await_args.args[0]
+    year_markup = year_prompt_call.await_args.kwargs["reply_markup"]
+    assert year_markup.input_field_placeholder == "Enter a number"
+    assert "y0m0" not in year_prompt_text
+    assert f"Bookmark #{item_id} · Unit: year · Current: none" in year_prompt_text
+
+    # Reply "1" triggers timezone onboarding (user has no saved timezone yet)
+    replied_msg = SimpleNamespace(text=year_prompt_text, from_user=SimpleNamespace(id=405))
+    tz_call, _ = send("1", user=101, reply_to=replied_msg)
+    assert "timezone" in tz_call.await_args.args[0].lower()
+    tz_buttons = [b for row in tz_call.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    for b in tz_buttons:
+        assert len((b.callback_data or "").encode("utf-8")) <= 64
+    tz_choice_cb = tz_buttons[0].callback_data
+
+    # Choosing preset timezone saves it and returns custom preview with 1 year
+    y1_call, _ = send(callback=tz_choice_cb, user=101)
+    y1_text = y1_call.await_args.args[0]
+    assert "Selected: 1 year" in y1_text
+    y1_buttons = {
+        b.text: b.callback_data
+        for row in y1_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "Change year (1)" in y1_buttons
+    assert "Month" in y1_buttons
+    assert "✅ Confirm reminder" in y1_buttons
+
+    # Tap empty Month -> numeric prompt shows human-readable current value
+    m_prompt_call, _ = send(callback=y1_buttons["Month"], user=101)
+    m_prompt_text = m_prompt_call.await_args.args[0]
+    assert "Current: 1 year" in m_prompt_text
+    assert "y1m0" not in m_prompt_text
+
+    # Reply "1" -> cumulative 1 year, 1 month
+    y1m1_call, _ = send(
+        "1",
+        user=101,
+        reply_to=SimpleNamespace(text=m_prompt_text, from_user=SimpleNamespace(id=405)),
+    )
+    assert "Selected: 1 year, 1 month" in y1m1_call.await_args.args[0]
+    y1m1_buttons = {
+        b.text: b.callback_data
+        for row in y1m1_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "Change year (1)" in y1m1_buttons
+    assert "Change month (1)" in y1m1_buttons
+
+    # Tapping Change year (1) opens Edit year / Cancel year / Back submenu
+    sub_call, _ = send(callback=y1m1_buttons["Change year (1)"], user=101)
+    sub_buttons = {
+        b.text: b.callback_data
+        for row in sub_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    assert "Edit year" in sub_buttons
+    assert "Cancel year" in sub_buttons
+    assert "Back" in sub_buttons
+
+    # Edit year -> reply "2" replaces year while preserving month=1
+    edit_y_prompt, _ = send(callback=sub_buttons["Edit year"], user=101)
+    y2m1_call, _ = send(
+        "2",
+        user=101,
+        reply_to=SimpleNamespace(text=edit_y_prompt.await_args.args[0], from_user=SimpleNamespace(id=405)),
+    )
+    assert "Selected: 2 years, 1 month" in y2m1_call.await_args.args[0]
+    y2m1_buttons = {
+        b.text: b.callback_data
+        for row in y2m1_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+
+    # Tap Change month (1) -> Cancel month clears only month, preserving 2 years
+    sub_m_call, _ = send(callback=y2m1_buttons["Change month (1)"], user=101)
+    sub_m_buttons = {
+        b.text: b.callback_data
+        for row in sub_m_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    }
+    y2_call, _ = send(callback=sub_m_buttons["Cancel month"], user=101)
+    assert "Selected: 2 years" in y2_call.await_args.args[0]
+    assert "month" not in y2_call.await_args.args[0].lower()
+
+    # Stale past confirm timestamp is rejected without scheduling
+    past_epoch = int((bot_reminders.utcnow() - timedelta(minutes=5)).replace(tzinfo=bot.UTC).timestamp())
+    stale_call, _ = send(callback=f"rm:confirm:{item_id}:{past_epoch}", user=101)
+    assert "already passed" in stale_call.await_args.args[0].lower()
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        assert db.scalars(select(BookmarkReminder).where(BookmarkReminder.user_id == uid)).all() == []
+
+    # Valid confirm schedules one persistent reminder
+    confirm_cb = next(
+        b.callback_data
+        for row in y2_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if b.text == "✅ Confirm reminder"
+    )
+    ok_call, _ = send(callback=confirm_cb, user=101)
+    assert "Reminder set for" in ok_call.await_args.args[0]
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        rows = db.scalars(select(BookmarkReminder).where(BookmarkReminder.user_id == uid)).all()
+        assert len(rows) == 1 and rows[0].status == "scheduled"
+
+
+def test_f1_custom_offset_calendar_clamping_bounds_callbacks_and_owner_checks(env):
+    from datetime import datetime
+
+    # Jan 31 + 1 month -> Feb 28 (non-leap) and Feb 29 (leap)
+    t_nonleap = bot_reminders.compute_custom_remind_at(
+        {"y": 0, "m": 1, "d": 0, "h": 0, "n": 0}, "UTC", now_utc=datetime(2027, 1, 31, 10, 30)
+    )
+    assert (t_nonleap.year, t_nonleap.month, t_nonleap.day, t_nonleap.hour, t_nonleap.minute) == (2027, 2, 28, 10, 30)
+    t_leap = bot_reminders.compute_custom_remind_at(
+        {"y": 0, "m": 1, "d": 0, "h": 0, "n": 0}, "UTC", now_utc=datetime(2028, 1, 31, 10, 30)
+    )
+    assert (t_leap.year, t_leap.month, t_leap.day) == (2028, 2, 29)
+    # Feb 29 2028 + 1 year -> Feb 28 2029
+    t_feb = bot_reminders.compute_custom_remind_at(
+        {"y": 1, "m": 0, "d": 0, "h": 0, "n": 0}, "UTC", now_utc=datetime(2028, 2, 29, 8, 0)
+    )
+    assert (t_feb.year, t_feb.month, t_feb.day) == (2029, 2, 28)
+
+    # Bounds validation
+    assert bot_reminders.parse_unit_value("y", "-1")[0] is None
+    assert bot_reminders.parse_unit_value("y", "abc")[0] is None
+    assert bot_reminders.parse_unit_value("y", "11")[0] is None
+    assert bot_reminders.parse_unit_value("y", "10")[0] == 10
+    with pytest.raises(ValueError):
+        bot_reminders.compute_custom_remind_at(
+            {"y": 10, "m": 0, "d": 10, "h": 0, "n": 0}, "UTC", now_utc=datetime(2027, 1, 1, 0, 0)
+        )
+
+    # Worst-case callback length <= 64 bytes even with 18-digit bookmark ID & max 5 units
+    max_id = 999999999999999999
+    max_spec = "y10m120d3650h8760n525600"
+    _, tz_rows = bot_reminders.timezone_picker(max_id, f"c:{max_spec}")
+    for row in tz_rows:
+        for b in row:
+            assert len((b.callback_data or "").encode("utf-8")) <= 64
+
+    # Owner check: Bob (202) cannot access Alice's (101) bookmark custom reminder actions
+    reply, _ = send("https://example.org/alice-private", user=101)
+    item_id = int(
+        next(
+            b.callback_data
+            for row in reply.await_args.kwargs["reply_markup"].inline_keyboard
+            for b in row
+            if b.text == "⏰ Remind me"
+        ).split(":")[2]
+    )
+    bob_call, _ = send(callback=f"rm:unit:{item_id}:y:{bot_reminders.ZERO_SPEC}", user=202)
+    assert "unavailable" in bob_call.await_args.args[0].lower()
+
+
+def test_f1_due_notifications_api_owner_only_and_includes_failed(env, monkeypatch):
+    from app import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "SessionLocal", env)
+    now = bot_reminders.utcnow()
+
+    with env() as db:
+        alice = service.get_or_create_user(db, 101)
+        bob = service.get_or_create_user(db, 202)
+        b_sched, _ = service.create_bookmark(db, alice.id, "https://example.org/sched", title="Scheduled Due")
+        b_sent, _ = service.create_bookmark(db, alice.id, "https://example.org/sent", title="Sent Due")
+        b_fail, _ = service.create_bookmark(db, alice.id, "https://example.org/fail", title="Failed Due")
+        b_fut, _ = service.create_bookmark(db, alice.id, "https://example.org/future", title="Future Item")
+        b_canc, _ = service.create_bookmark(db, alice.id, "https://example.org/cancel", title="Cancelled Item")
+        b_bob, _ = service.create_bookmark(db, bob.id, "https://example.org/bob", title="Bob Due")
+
+        db.add_all([
+            BookmarkReminder(user_id=alice.id, bookmark_id=b_sched["id"], remind_at=now - timedelta(minutes=1), status="scheduled"),
+            BookmarkReminder(user_id=alice.id, bookmark_id=b_sent["id"], remind_at=now - timedelta(minutes=2), status="sent"),
+            BookmarkReminder(user_id=alice.id, bookmark_id=b_fail["id"], remind_at=now - timedelta(minutes=3), status="failed"),
+            BookmarkReminder(user_id=alice.id, bookmark_id=b_fut["id"], remind_at=now + timedelta(hours=2), status="scheduled"),
+            BookmarkReminder(user_id=alice.id, bookmark_id=b_canc["id"], remind_at=now - timedelta(minutes=4), status="cancelled"),
+            BookmarkReminder(user_id=bob.id, bookmark_id=b_bob["id"], remind_at=now - timedelta(minutes=1), status="sent"),
+        ])
+        db.commit()
+
+    client = TestClient(main.app)
+    # Unauthenticated is rejected
+    assert client.get("/api/v1/notifications/reminders").status_code == 401
+
+    # Alice sees scheduled, sent, and failed due reminders only (no future, cancelled, or Bob's)
+    login = client.post("/api/v1/auth/login", json={"username": "alice", "password": PASSWORD})
+    assert login.status_code == 200
+    resp = client.get("/api/v1/notifications/reminders")
+    assert resp.status_code == 200
+    titles = {item["title"] for item in resp.json()["items"]}
+    assert titles == {"Scheduled Due", "Sent Due", "Failed Due"}
+
+    # Bob sees only Bob's due reminder
+    bob_client = TestClient(main.app)
+    assert bob_client.post("/api/v1/auth/login", json={"username": "bob", "password": PASSWORD}).status_code == 200
+    bob_titles = {item["title"] for item in bob_client.get("/api/v1/notifications/reminders").json()["items"]}
+    assert bob_titles == {"Bob Due"}

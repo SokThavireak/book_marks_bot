@@ -1,5 +1,13 @@
 import { expect, it, vi } from "vitest";
-import { authenticate, bookmarkQuery, localhostLoginUrl, parseTags } from "./api";
+import {
+  authenticate,
+  bookmarkQuery,
+  localhostLoginUrl,
+  parseTags,
+  readReminderMarkers,
+  reminderMarkerKey,
+  saveReminderMarkers,
+} from "./api";
 it("retains uncategorized, favorite and escaped search when paging", () => {
   const query = new URLSearchParams(
     bookmarkQuery(" a&b ", "0", true, "newest", 2),
@@ -52,4 +60,21 @@ it("submits username and password in the sign-in request body", async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("isolates reminder read markers per account and tracks id + remind_at", () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+  const first = { id: 10, remind_at: "2026-12-23T10:00:00+00:00" };
+  const rescheduled = { id: 10, remind_at: "2026-12-24T09:00:00+00:00" };
+  saveReminderMarkers(1, [reminderMarkerKey(first)], storage);
+
+  expect(readReminderMarkers(1, storage).has(reminderMarkerKey(first))).toBe(true);
+  expect(readReminderMarkers(1, storage).has(reminderMarkerKey(rescheduled))).toBe(false);
+  expect(readReminderMarkers(2, storage).has(reminderMarkerKey(first))).toBe(false);
 });
