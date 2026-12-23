@@ -145,3 +145,20 @@ See [testing and measurements](docs/TESTING.md), [architecture](docs/ARCHITECTUR
 
 # book_marks_bot
 # book_marks_bot
+
+## Reminders, Migrations & Worker Startup
+
+1. **Apply database migrations** (includes `0011_reminders_and_batch_updates` for `users.timezone`, `reminders`, `processed_updates`, and `share_drafts`):
+   ```bash
+   PYTHONPATH=backend .venv/Scripts/alembic -c backend/alembic.ini upgrade head
+   ```
+2. **Polling mode** (dispatches due reminders automatically inside `watch_login_prompts`):
+   ```bash
+   PYTHONPATH=backend .venv/Scripts/python -m app.bot
+   ```
+3. **Webhook mode — standalone periodic reminder worker** (run alongside the hosted FastAPI webhook container, or invoke with `--once` from a scheduler/cron):
+   ```bash
+   PYTHONPATH=backend .venv/Scripts/python -m app.reminder_worker
+   # Or run a single sweep and exit:
+   PYTHONPATH=backend .venv/Scripts/python -m app.reminder_worker --once
+   ```

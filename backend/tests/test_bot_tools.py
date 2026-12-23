@@ -283,18 +283,35 @@ def test_f3_share_selected_links_across_pages_split_and_recheck(env):
     assert f"https://example.org/article-{10}" in prev_text
     assert f"https://example.org/article-{1}" in prev_text
     assert "Detailed private note" not in prev_text
+    confirm_cb = next(
+        b.callback_data
+        for row in prev_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:confirm:")
+    )
 
     # Mutate one selected bookmark before Confirm -> must show revised preview instead of sending stale text
     with env() as db:
         uid = service.get_or_create_user(db, 101).id
         service.update_bookmark(db, uid, second_id, title="Updated Article One")
-    recheck_call, raw_reply = send(callback="share:confirm")
+    recheck_call, raw_reply = send(callback=confirm_cb)
     assert "changed or disappeared" in recheck_call.await_args.args[0].lower()
     assert "Updated Article One" in recheck_call.await_args.args[0]
     raw_reply.assert_not_awaited()
 
-    # Confirming the revised preview sends the final shareable message in private chat
-    final_edit, final_reply = send(callback="share:confirm")
+    # Old confirm button from before the mutation still cannot send after revised preview
+    stale_call, stale_reply = send(callback=confirm_cb)
+    assert "older preview" in stale_call.await_args.args[0].lower()
+    stale_reply.assert_not_awaited()
+
+    # Confirming the revised preview with its bound token sends the final shareable message in private chat
+    revised_confirm_cb = next(
+        b.callback_data
+        for row in recheck_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:confirm:")
+    )
+    final_edit, final_reply = send(callback=revised_confirm_cb)
     assert "Ready to forward" in final_edit.await_args.args[0]
     assert final_reply.await_count == 1
     assert "Updated Article One" in final_reply.await_args.args[0]
@@ -311,3 +328,120 @@ def test_f3_share_selected_links_across_pages_split_and_recheck(env):
         containing = [c for c in chunks if f"Long Title {i}" in c]
         assert len(containing) == 1
         assert f"https://example.org/u/{i}" in containing[0]
+
+
+def test_f1_concurrent_inserts_and_taps_during_claiming_enforce_single_active_reminder(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        item, _ = service.create_bookmark(db, uid, "https://example.org/race", title="Race Test")
+        item_id = item["id"]
+
+    target = bot_reminders.utcnow() + timedelta(hours=1)
+
+    def worker_schedule(offset_minutes: int):
+        with env() as db:
+            return bot_reminders.schedule_reminder(
+                db, uid, item_id, target + timedelta(minutes=offset_minutes)
+            ).id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(worker_schedule, 0)
+        f2 = pool.submit(worker_schedule, 5)
+        f1.result()
+        f2.result()
+
+    with env() as db:
+        active = db.scalars(
+            select(BookmarkReminder).where(
+                BookmarkReminder.user_id == uid,
+                BookmarkReminder.bookmark_id == item_id,
+                BookmarkReminder.status.in_(("scheduled", "claiming")),
+            )
+        ).all()
+        assert len(active) == 1
+        # Simulate active dispatch (status='claiming') and repeated tap during dispatch
+        active[0].status = "claiming"
+        db.commit()
+        during_dispatch = bot_reminders.schedule_reminder(db, uid, item_id, target + timedelta(hours=2))
+        assert during_dispatch.id == active[0].id
+        active_after = db.scalars(
+            select(BookmarkReminder).where(
+                BookmarkReminder.user_id == uid,
+                BookmarkReminder.bookmark_id == item_id,
+                BookmarkReminder.status.in_(("scheduled", "claiming")),
+            )
+        ).all()
+        assert len(active_after) == 1
+
+
+def test_f2_mixed_batch_failed_facebook_reel_and_successful_regular_url(env, monkeypatch):
+    # Pre-save one regular URL
+    send("https://example.org/already-there", user=101)
+
+    def fail_video(db, uid, url, **kwargs):
+        raise service.ServiceError(500, "Facebook reel capture failed")
+
+    monkeypatch.setattr(bot.video_review, "capture_video", fail_video)
+
+    reply, _ = send(
+        "https://www.facebook.com/reel/999888777 https://example.org/new-article https://example.org/already-there",
+        user=101,
+        update_id=9555,
+    )
+    text = reply.await_args.args[0]
+    assert "1 saved · 1 already in your bookmarks." in text
+    assert "https://www.facebook.com/reel/999888777" in text
+    assert "Failed to save" in text
+
+
+def test_f3_paged_preview_shows_all_splits_including_final_message_and_blocks_old_confirm(env):
+    with env() as db:
+        uid = service.get_or_create_user(db, 101).id
+        ids = []
+        for i in range(1, 33):
+            item, _ = service.create_bookmark(
+                db,
+                uid,
+                f"https://example.org/collection/category/topic/long-article-path-{i:02d}/" + ("segment-" * 8),
+                title=f"Comprehensive Bookmark Title #{i:02d} " + ("Topic " * 30),
+                description=f"Detailed summary note for bookmark #{i:02d} " + ("context " * 40),
+            )
+            ids.append(item["id"])
+
+    send(callback="share:open:all:0")
+    # Enable notes and select all 32 items
+    send(callback="share:notes:0")
+    for bid in ids:
+        send(callback=f"share:toggle:{bid}:0")
+
+    # Page 0 of preview shows Message 1 of N (N >= 5)
+    p0, _ = send(callback="share:preview")
+    p0_text = p0.await_args.args[0]
+    assert "Message 1 of " in p0_text
+    # Extract total message count N and verify every single message up to N of N is viewable without truncation
+    import re as _re
+
+    m = _re.search(r"Message 1 of (\d+)", p0_text)
+    assert m is not None
+    total_splits = int(m[1])
+    assert total_splits >= 5
+
+    last_page_call, _ = send(callback=f"share:prevpage:{total_splits - 1}")
+    last_text = last_page_call.await_args.args[0]
+    assert f"Message {total_splits} of {total_splits}" in last_text
+    assert "long-article-path-32" in last_text
+
+    # Confirm button from this preview cannot send after user changes selection to another draft
+    old_confirm = next(
+        b.callback_data
+        for row in last_page_call.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+        if (b.callback_data or "").startswith("share:confirm:")
+    )
+    send(callback=f"share:toggle:{ids[0]}:0")
+    send(callback="share:preview")
+    blocked, blocked_reply = send(callback=old_confirm)
+    assert "older preview" in blocked.await_args.args[0].lower()
+    blocked_reply.assert_not_awaited()

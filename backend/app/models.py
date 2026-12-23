@@ -11,6 +11,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -175,6 +176,14 @@ class BookmarkReminder(Updated, Base):
     __table_args__ = (
         Index("ix_reminders_due", "status", "remind_at"),
         Index("ix_reminders_user_bookmark", "user_id", "bookmark_id"),
+        Index(
+            "uq_reminders_active_user_bookmark",
+            "user_id",
+            "bookmark_id",
+            unique=True,
+            sqlite_where=text("status IN ('scheduled', 'claiming')"),
+            postgresql_where=text("status IN ('scheduled', 'claiming')"),
+        ),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from telegram import InlineKeyboardButton as Button
 from telegram.error import TelegramError
 
@@ -104,33 +105,36 @@ def active_reminder(db, uid: int, bookmark_id: int) -> BookmarkReminder | None:
         .where(
             BookmarkReminder.user_id == uid,
             BookmarkReminder.bookmark_id == bookmark_id,
-            BookmarkReminder.status == "scheduled",
+            BookmarkReminder.status.in_(("scheduled", "claiming")),
         )
         .order_by(BookmarkReminder.id.desc())
     )
 
 
 def schedule_reminder(db, uid: int, bookmark_id: int, remind_at: datetime) -> BookmarkReminder:
-    """Upsert so repeated taps leave strictly one active scheduled reminder per user and bookmark."""
+    """Upsert so repeated or concurrent taps leave strictly one active (scheduled/claiming) reminder."""
     service.get_bookmark(db, uid, bookmark_id)
-    existing = db.scalars(
-        select(BookmarkReminder)
-        .where(
-            BookmarkReminder.user_id == uid,
-            BookmarkReminder.bookmark_id == bookmark_id,
-            BookmarkReminder.status == "scheduled",
+
+    def _find_active():
+        return db.scalar(
+            select(BookmarkReminder)
+            .where(
+                BookmarkReminder.user_id == uid,
+                BookmarkReminder.bookmark_id == bookmark_id,
+                BookmarkReminder.status.in_(("scheduled", "claiming")),
+            )
+            .order_by(BookmarkReminder.id.desc())
         )
-        .order_by(BookmarkReminder.id.desc())
-    ).all()
-    if existing:
-        primary = existing[0]
-        primary.remind_at = remind_at
-        primary.attempts = 0
-        primary.last_error = None
-        for extra in existing[1:]:
-            extra.status = "cancelled"
-        db.commit()
-        return primary
+
+    existing = _find_active()
+    if existing is not None:
+        if existing.status == "scheduled":
+            existing.remind_at = remind_at
+            existing.attempts = 0
+            existing.last_error = None
+            db.commit()
+        return existing
+
     row = BookmarkReminder(
         user_id=uid,
         bookmark_id=bookmark_id,
@@ -138,7 +142,21 @@ def schedule_reminder(db, uid: int, bookmark_id: int, remind_at: datetime) -> Bo
         status="scheduled",
         attempts=0,
     )
-    db.add(row)
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+    except IntegrityError:
+        # Another concurrent session inserted an active reminder first; update idempotently.
+        winner = _find_active()
+        if winner is not None:
+            if winner.status == "scheduled":
+                winner.remind_at = remind_at
+                winner.attempts = 0
+                winner.last_error = None
+                db.commit()
+            return winner
+        raise
     db.commit()
     return row
 

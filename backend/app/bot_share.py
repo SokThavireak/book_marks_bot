@@ -193,7 +193,7 @@ def toggle_notes(db, uid: int, *, page: int | None = None, in_preview: bool = Fa
     return selection_view(db, uid, page=page or 0)
 
 
-def preview_view(db, uid: int, *, notice: str = "", max_chars: int = MAX_MESSAGE_CHARS):
+def preview_view(db, uid: int, *, page: int = 0, notice: str = "", max_chars: int = MAX_MESSAGE_CHARS):
     draft = _get_or_create_draft(db, uid)
     selected = _load_ids(draft.bookmark_ids)
     items = _fetch_selected_items(db, uid, selected)
@@ -210,8 +210,12 @@ def preview_view(db, uid: int, *, notice: str = "", max_chars: int = MAX_MESSAGE
         )
 
     messages = build_share_messages(items, include_notes=draft.include_notes, max_chars=max_chars)
-    draft.preview_hash = _snapshot_hash(items, include_notes=draft.include_notes)
+    total_pages = len(messages)
+    page = max(0, min(page, total_pages - 1))
+    digest = _snapshot_hash(items, include_notes=draft.include_notes)
+    draft.preview_hash = digest
     db.commit()
+    token = digest[:16]
 
     notes_label = "Notes: On" if draft.include_notes else "Notes: Off"
     lines = []
@@ -219,30 +223,52 @@ def preview_view(db, uid: int, *, notice: str = "", max_chars: int = MAX_MESSAGE
         lines.append(notice)
     elif removed:
         lines.append(f"⚠️ {removed} unavailable bookmark(s) were removed from your selection.")
-    if len(messages) == 1:
-        lines.append(f"📤 Share preview ({len(items)} link(s) · 1 message · {notes_label})\n\n{messages[0]}")
+    if total_pages == 1:
+        lines.append(f"📤 Share preview ({len(items)} link(s) · 1 message · {notes_label})")
     else:
-        lines.append(f"📤 Share preview ({len(items)} link(s) · {len(messages)} messages will be sent · {notes_label})")
-        for idx, msg in enumerate(messages, 1):
-            snippet = msg[:1400] + ("…" if len(msg) > 1400 else "")
-            lines.append(f"— Message {idx} of {len(messages)} —\n{snippet}")
-    text = "\n\n".join(lines)[:4000]
-    rows = [
-        [Button("✅ Confirm & send", callback_data="share:confirm")],
+        lines.append(
+            f"📤 Share preview · Message {page + 1} of {total_pages} "
+            f"({len(items)} link(s) · {total_pages} messages will be sent · {notes_label})"
+        )
+    lines.append(messages[page])
+    text = "\n\n".join(lines)
+
+    rows = []
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(Button("⬅️ Prev message", callback_data=f"share:prevpage:{page - 1}"))
+        if page + 1 < total_pages:
+            nav.append(Button("Next message ➡️", callback_data=f"share:prevpage:{page + 1}"))
+        if nav:
+            rows.append(nav)
+    rows.append([Button("✅ Confirm & send", callback_data=f"share:confirm:{token}")])
+    rows.append(
         [
             Button(notes_label, callback_data="share:pnotes"),
             Button("Back to selection", callback_data="share:page:0"),
-        ],
-        [Button("Cancel", callback_data="share:cancel")],
-    ]
+        ]
+    )
+    rows.append([Button("Cancel", callback_data="share:cancel")])
     return text, rows
 
 
-def confirm_share(db, uid: int, *, max_chars: int = MAX_MESSAGE_CHARS) -> tuple[str, list, list[str]]:
-    """Recheck ownership & availability. If changed or removed, return revised preview; else return messages to send."""
+def confirm_share(
+    db, uid: int, expected_token: str | None = None, *, max_chars: int = MAX_MESSAGE_CHARS
+) -> tuple[str, list, list[str]]:
+    """Recheck preview binding, ownership & availability before sending."""
     draft = db.get(ShareDraft, uid)
-    if draft is None:
-        return "No active share selection. Open bookmarks to start sharing.", [], []
+    if draft is None or not draft.preview_hash:
+        return "This preview has expired or was cancelled. Open bookmarks to start sharing.", [], []
+    if expected_token is not None and not draft.preview_hash.startswith(expected_token):
+        text, rows = preview_view(
+            db,
+            uid,
+            page=0,
+            notice="⚠️ That confirmation button belongs to an older preview. Review the current preview and confirm again.",
+            max_chars=max_chars,
+        )
+        return text, rows, []
     selected = _load_ids(draft.bookmark_ids)
     items = _fetch_selected_items(db, uid, selected)
     if not items:
@@ -254,6 +280,7 @@ def confirm_share(db, uid: int, *, max_chars: int = MAX_MESSAGE_CHARS) -> tuple[
         text, rows = preview_view(
             db,
             uid,
+            page=0,
             notice="⚠️ Some selected bookmarks changed or disappeared. Review the revised preview and confirm again.",
             max_chars=max_chars,
         )

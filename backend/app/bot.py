@@ -268,7 +268,7 @@ def capture(db, uid, text, hidden_urls, lang="en"):
     video_urls = [url for url in candidates if video_review.video_platform(url)]
     if video_urls:
         ordinary = {n: u for n, u in candidates.items() if n not in video_urls}
-        jobs, lines, rows, failed_retry = [], [], [], list(invalid_urls)
+        jobs, lines, rows, vid_failed = [], [], [], []
         context = text if len(candidates) == 1 else ""
         vid_saved = 0
         vid_existing = 0
@@ -281,7 +281,7 @@ def capture(db, uid, text, hidden_urls, lang="en"):
                 )
             except (service.ServiceError, SQLAlchemyError):
                 db.rollback()
-                failed_retry.append(candidates[normalized][:120])
+                vid_failed.append(candidates[normalized][:120])
                 continue
             if created:
                 vid_saved += 1
@@ -302,13 +302,30 @@ def capture(db, uid, text, hidden_urls, lang="en"):
                     bot_video.Job(uid, item["id"], item["url"], item["title"], context, proposal)
                 )
         if ordinary:
-            regular = capture_regular(db, uid, "", ordinary, invalid, invalid_urls=invalid_urls)
-            lines.append(regular.text)
-            rows.extend(regular.rows or [])
-        elif len(video_urls) > 1 or failed_retry:
+            regular = capture_regular(
+                db,
+                uid,
+                "",
+                ordinary,
+                invalid,
+                invalid_urls=invalid_urls,
+                prefix_saved=vid_saved,
+                prefix_existing=vid_existing,
+                prefix_failed=vid_failed,
+                prefix_lines=lines,
+            )
+            out_text = regular.text
+            if any(job.review for job in jobs):
+                out_text += "\nI’ll send a topic for your approval."
+            return Response(out_text[:4000], regular.rows or [], video_jobs=tuple(jobs))
+        all_failed = list(dict.fromkeys(vid_failed + invalid_urls))
+        if len(video_urls) > 1 or all_failed:
             header = f"{vid_saved} saved · {vid_existing} already in your bookmarks."
-            if failed_retry:
-                header += "\nCould not save (retry): " + ", ".join(failed_retry[:5])
+            if invalid:
+                header += f" Skipped {invalid} invalid."
+            if all_failed:
+                retry_list = "\n".join(f"- {u}" for u in all_failed[:5])
+                header += f"\n\nFailed to save (you can retry):\n{retry_list}"
             lines.insert(0, header)
         if any(job.review for job in jobs):
             lines.append("I’ll send a topic for your approval.")
@@ -316,7 +333,19 @@ def capture(db, uid, text, hidden_urls, lang="en"):
     return capture_regular(db, uid, text, candidates, invalid, invalid_urls=invalid_urls)
 
 
-def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
+def capture_regular(
+    db,
+    uid,
+    text,
+    candidates,
+    invalid,
+    *,
+    invalid_urls=(),
+    prefix_saved=0,
+    prefix_existing=0,
+    prefix_failed=(),
+    prefix_lines=(),
+):
     existing = service.find_captured_bookmarks(db, uid, candidates)
     # Finish the database read before waiting on remote hosts.
     db.commit()
@@ -332,8 +361,9 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
 
     categories = service.list_categories(db, uid)
     context = text if len(candidates) == 1 else ""
+    mixed_batch = bool(prefix_saved or prefix_existing or prefix_failed or prefix_lines)
     saved = []
-    failed_urls = list(invalid_urls)
+    failed_urls = list(dict.fromkeys(list(prefix_failed) + list(invalid_urls)))
     yt_notes = {}
     for normalized, url in candidates.items():
         item = existing.get(normalized)
@@ -393,7 +423,7 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
                 # The user's custom category can be deleted while a capture is in progress.
                 item, created = service.create_bookmark(db, uid, url, automatic_tags=True, **fields)
                 suggestions = [category for category in suggestions if category["id"] != assigned_category_id]
-            elif len(candidates) > 1:
+            elif len(candidates) > 1 or mixed_batch:
                 db.rollback()
                 failed_urls.append(url[:120])
                 continue
@@ -401,7 +431,7 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
                 raise
         except SQLAlchemyError:
             db.rollback()
-            if len(candidates) > 1:
+            if len(candidates) > 1 or mixed_batch:
                 failed_urls.append(url[:120])
                 continue
             raise
@@ -416,7 +446,7 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
         categories = service.list_categories(db, uid)
     category_names = {category["id"]: category["name"] for category in categories}
 
-    if len(candidates) == 1 and len(saved) == 1 and not failed_urls:
+    if len(candidates) == 1 and len(saved) == 1 and not failed_urls and not mixed_batch:
         normalized_key, item, created, suggestions, smart_recs = saved[0]
         category_name = category_names.get(item["category_id"])
         item_text = f"{item['title'][:150]}\n{item['url']}"
@@ -461,8 +491,9 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
             else "Choose a folder or leave it unsorted."
         )
         return Response(f"{status}\n\n{item_text}\n\n{prompt}", rows)
-    count = sum(created for _, _, created, _, _ in saved)
-    rows, labels = [], []
+    count = prefix_saved + sum(created for _, _, created, _, _ in saved)
+    already_count = prefix_existing + sum(not created for _, _, created, _, _ in saved)
+    rows, labels = [], list(prefix_lines)
     for i, (_, item, _, _, _) in enumerate(saved, 1):
         category_name = category_names.get(item["category_id"])
         label = "Choose folder"
@@ -470,7 +501,7 @@ def capture_regular(db, uid, text, candidates, invalid, *, invalid_urls=()):
         rows.append([button(f"{i}. {item['domain'][:35]} · {label}", f"{action}:{item['id']}:0")])
         labels.append(f"{i}. {item['title'][:64]} · {category_name or label}")
     rows.append([dashboard_button()])
-    summary = f"{count} saved · {len(saved) - count} already in your bookmarks."
+    summary = f"{count} saved · {already_count} already in your bookmarks."
     if invalid:
         summary += f" Skipped {invalid} invalid."
     if failed_urls:
@@ -667,10 +698,13 @@ def dispatch(db, uid, action, argument, text, hidden_urls):
         text, rows = bot_share.toggle_notes(db, uid, in_preview=True)
         return Response(text, rows)
     if action == "share:preview":
-        text, rows = bot_share.preview_view(db, uid)
+        text, rows = bot_share.preview_view(db, uid, page=0)
         return Response(text, rows)
-    if action == "share:confirm":
-        text, rows, messages = bot_share.confirm_share(db, uid)
+    if match := re.fullmatch(r"share:prevpage:([0-9]{1,4})", action):
+        text, rows = bot_share.preview_view(db, uid, page=int(match[1]))
+        return Response(text, rows)
+    if match := re.fullmatch(r"share:confirm(?::([0-9a-f]{16}))?", action):
+        text, rows, messages = bot_share.confirm_share(db, uid, expected_token=match[1])
         return Response(text, rows, extra_messages=tuple(messages))
     if action == "share:cancel":
         bot_share.clear_draft(db, uid)

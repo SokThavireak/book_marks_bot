@@ -31,6 +31,14 @@ def upgrade():
     op.create_index("ix_reminders_remind_at", "reminders", ["remind_at"])
     op.create_index("ix_reminders_due", "reminders", ["status", "remind_at"])
     op.create_index("ix_reminders_user_bookmark", "reminders", ["user_id", "bookmark_id"])
+    op.create_index(
+        "uq_reminders_active_user_bookmark",
+        "reminders",
+        ["user_id", "bookmark_id"],
+        unique=True,
+        sqlite_where=sa.text("status IN ('scheduled', 'claiming')"),
+        postgresql_where=sa.text("status IN ('scheduled', 'claiming')"),
+    )
 
     op.create_table(
         "processed_updates",
@@ -54,6 +62,7 @@ def upgrade():
 def downgrade():
     op.drop_table("share_drafts")
     op.drop_table("processed_updates")
+    op.drop_index("uq_reminders_active_user_bookmark", table_name="reminders")
     op.drop_index("ix_reminders_user_bookmark", table_name="reminders")
     op.drop_index("ix_reminders_due", table_name="reminders")
     op.drop_index("ix_reminders_remind_at", table_name="reminders")
