@@ -149,7 +149,9 @@ def test_a1_email_signup_codes_leading_zeros_resend_change_expiry_and_no_overwri
     # Old code fails
     assert client.post("/api/v1/auth/email/verify", json={"attempt_token": token, "code": "007890"}).status_code == 400
 
-    # 5. Change email sends new code to new address
+    # 5. Change email enforces the same 60-second cooldown, then sends new code to new address
+    assert client.post("/api/v1/auth/email/change", json={"attempt_token": token, "email": "alice2@example.com"}).status_code == 429
+    now_ref[0] += timedelta(seconds=61)
     r4 = client.post("/api/v1/auth/email/change", json={"attempt_token": token, "email": "alice2@example.com"})
     assert r4.status_code == 200
     assert r4.json()["masked_email"] == "a***2@example.com"
@@ -407,3 +409,108 @@ def test_a3_existing_telegram_linking_and_dashboard_to_telegram_conflict(env, mo
         linked = db.get(User, dash_me["id"])
         assert linked.telegram_id == 999
         assert db.scalar(select(Bookmark.id).where(Bookmark.user_id == linked.id)) is not None
+
+
+def test_a2_a3_google_first_user_has_no_email_password_and_can_add_after_telegram_link(env, monkeypatch):
+    monkeypatch.setenv("EMAIL_AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_CODE_SECRET", "unit-test-secret-key-123456")
+    monkeypatch.setenv("EMAIL_FROM", "no-reply@example.com")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_dummy_key")
+    monkeypatch.setenv("GOOGLE_AUTH_ENABLED", "true")
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client.apps.googleusercontent.com")
+    monkeypatch.setattr(email_sender, "send_verification_code", lambda to, code, purpose="signup": None)
+    monkeypatch.setattr(auth_accounts, "_generate_code", lambda: "008877")
+    monkeypatch.setattr(
+        google_auth.id_token,
+        "verify_oauth2_token",
+        lambda token, req, audience=None: {
+            "iss": "https://accounts.google.com",
+            "aud": "test-client.apps.googleusercontent.com",
+            "sub": "google-first-sub-777",
+            "email": "gfirst@example.com",
+            "email_verified": True,
+            "name": "Google First",
+        },
+    )
+
+    client = TestClient(main.app)
+    me = client.post("/api/v1/auth/google", json={"credential": "google-first-jwt-token-12345"}).json()
+    hdr = {"X-CSRF-Token": me["csrf_token"]}
+    uid = me["id"]
+
+    # Google-only signup must report has_email_password=False
+    methods1 = client.get("/api/v1/account/methods").json()
+    assert methods1["google_connected"] is True
+    assert methods1["has_email_password"] is False
+
+    # Connect Telegram -> still has_email_password=False
+    tg_info = client.post("/api/v1/account/link/telegram", headers=hdr).json()
+    ok_reply = _bot_send(callback=f"tglink:ok:{tg_info['token']}", user=7771)
+    assert "telegram connected" in ok_reply.await_args.args[0].lower()
+    methods2 = client.get("/api/v1/account/methods").json()
+    assert methods2["telegram_connected"] is True
+    assert methods2["has_email_password"] is False
+
+    # Add email & password via normal 6-digit verification -> preserves user_id, Google & Telegram
+    st = client.post(
+        "/api/v1/account/link/email/start",
+        json={"email": "gfirst@example.com", "password": PASSWORD},
+        headers=hdr,
+    ).json()
+    ver = client.post(
+        "/api/v1/account/link/email/verify",
+        json={"attempt_token": st["attempt_token"], "code": "008877"},
+        headers=hdr,
+    )
+    assert ver.status_code == 200
+    methods3 = ver.json()
+    assert methods3["has_email_password"] is True
+    assert methods3["google_connected"] is True
+    assert methods3["telegram_connected"] is True
+
+    # Future email+password login opens the exact same account
+    c2 = TestClient(main.app)
+    relogin = c2.post("/api/v1/auth/login", json={"username": "gfirst@example.com", "password": PASSWORD})
+    assert relogin.status_code == 200 and relogin.json()["id"] == uid
+
+    # Disabling EMAIL_AUTH_ENABLED blocks email+password login while preserving username+password login
+    monkeypatch.setenv("EMAIL_AUTH_ENABLED", "false")
+    assert c2.post("/api/v1/auth/login", json={"username": "gfirst@example.com", "password": PASSWORD}).status_code == 401
+    assert c2.post("/api/v1/auth/login", json={"username": "tg_alice", "password": PASSWORD}).status_code == 200
+
+
+def test_claim_due_reminders_skips_null_telegram_users_and_keeps_dashboard_notifications(env):
+    from app import bot_reminders
+    from app.models import BookmarkReminder
+
+    now = bot_reminders.utcnow()
+    with env() as db:
+        # Dashboard-only user (telegram_id=None) with a due reminder
+        dash_user = User(telegram_id=None, email="dashonly@example.com", email_verified_at=now, first_name="Dash")
+        db.add(dash_user)
+        db.flush()
+        b_dash, _ = service.create_bookmark(db, dash_user.id, "https://example.org/dash-due", title="Dash Due")
+        db.add(
+            BookmarkReminder(
+                user_id=dash_user.id, bookmark_id=b_dash["id"], remind_at=now - timedelta(minutes=2), status="scheduled"
+            )
+        )
+        # Telegram user (telegram_id=501) with a due reminder
+        tg_user = db.scalar(select(User).where(User.telegram_id == 501))
+        b_tg, _ = service.create_bookmark(db, tg_user.id, "https://example.org/tg-due", title="TG Due")
+        db.add(
+            BookmarkReminder(
+                user_id=tg_user.id, bookmark_id=b_tg["id"], remind_at=now - timedelta(minutes=1), status="scheduled"
+            )
+        )
+        db.commit()
+
+        # Worker claim with limit=1 skips telegram_id=None and claims the Telegram user's reminder!
+        claimed = bot_reminders.claim_due_reminders(db, now_utc=now, limit=1)
+        assert len(claimed) == 1
+        assert claimed[0]["telegram_id"] == 501
+        assert claimed[0]["title"] == "TG Due"
+
+        # Dashboard due notifications still work for the dashboard-only user
+        due_dash = bot_reminders.list_due_notifications(db, dash_user.id, now_utc=now)
+        assert len(due_dash) == 1 and due_dash[0]["title"] == "Dash Due"

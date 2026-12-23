@@ -110,6 +110,11 @@ def set_up_password(db: Session, token: str, username: str, password: str):
 def login_with_password(db: Session, username: str, password: str):
     cleaned = (username or "").strip().lower()
     if "@" in cleaned:
+        from . import auth_accounts
+
+        if not auth_accounts.email_auth_enabled(db):
+            password_hash(password, bytes(16))
+            return None
         user = db.scalar(
             select(User).where(User.email == cleaned, User.email_verified_at.is_not(None))
         )

@@ -201,16 +201,17 @@ export function SignInMethods({
               <Mail size={13} aria-hidden="true" /> Email &amp; password
             </strong>
             <p className="parityMuted">
-              {methods.email_verified && methods.email
+              {methods.has_email_password && methods.email
                 ? `Connected: ${methods.email}`
                 : "Not connected"}
             </p>
           </div>
-          {!methods.email_verified && config?.email_auth_enabled && !addingEmail && (
+          {!methods.has_email_password && config?.email_auth_enabled && !addingEmail && (
             <button
               type="button"
               className="parityChip"
               onClick={() => {
+                setEmailInput(methods.email ?? "");
                 setAddingEmail(true);
                 setError("");
               }}

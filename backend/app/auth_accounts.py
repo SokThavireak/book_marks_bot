@@ -317,6 +317,9 @@ def change_email_verification(
         raise AuthFlowError(429, "Maximum send limit reached. Please start again later.")
 
     current = auth.now()
+    wait = _cooldown_remaining(ver, current)
+    if wait > 0:
+        raise AuthFlowError(429, f"Please wait {wait} seconds before requesting another code.")
     code = _generate_code()
     new_salt = secrets.token_bytes(16)
     new_digest = _code_digest(ver.attempt_token_hash, new_salt, clean_email, purpose, code)
@@ -602,10 +605,18 @@ def link_google_to_user(db: Session, *, user_id: int, credential: str) -> dict:
 def account_methods(db: Session, user_id: int) -> dict:
     user = db.get(User, user_id)
     cred = db.get(LoginCredential, user_id)
+    has_email_password = bool(
+        user
+        and user.email
+        and user.email_verified_at is not None
+        and user.email_password_salt is not None
+        and user.email_password_hash is not None
+    )
     return {
         "email": user.email if user else None,
         "email_verified": bool(user and user.email_verified_at is not None),
-        "has_password": cred is not None,
+        "has_email_password": has_email_password,
+        "has_password": bool(cred is not None or has_email_password),
         "username": cred.username if cred else None,
         "google_connected": bool(user and user.google_sub),
         "google_email": user.google_email if user else None,

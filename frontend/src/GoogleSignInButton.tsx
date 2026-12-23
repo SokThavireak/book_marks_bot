@@ -24,6 +24,26 @@ declare global {
   }
 }
 
+const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
+
+function ensureGisScript(onReady: () => void) {
+  if (window.google?.accounts?.id) {
+    onReady();
+    return;
+  }
+  let script = document.querySelector<HTMLScriptElement>(
+    `script[src="${GIS_SCRIPT_SRC}"]`,
+  );
+  if (!script) {
+    script = document.createElement("script");
+    script.src = GIS_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    document.head.appendChild(script);
+  }
+  script.addEventListener("load", onReady, { once: true });
+}
+
 export function GoogleSignInButton({
   clientId,
   text = "continue_with",
@@ -39,15 +59,11 @@ export function GoogleSignInButton({
 
   useEffect(() => {
     let active = true;
-    let attempts = 0;
 
     function mount() {
       if (!active || !hostRef.current) return;
       const gsi = window.google?.accounts?.id;
-      if (!gsi) {
-        if (attempts++ < 25) window.setTimeout(mount, 200);
-        return;
-      }
+      if (!gsi) return;
       hostRef.current.innerHTML = "";
       gsi.initialize({
         client_id: clientId,
@@ -63,7 +79,7 @@ export function GoogleSignInButton({
       });
     }
 
-    mount();
+    ensureGisScript(mount);
     return () => {
       active = false;
     };

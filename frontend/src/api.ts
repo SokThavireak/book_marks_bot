@@ -60,6 +60,7 @@ export interface EmailVerificationState {
 export interface AccountMethods {
   email: string | null;
   email_verified: boolean;
+  has_email_password: boolean;
   has_password: boolean;
   username: string | null;
   google_connected: boolean;

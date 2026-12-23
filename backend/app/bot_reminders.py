@@ -928,15 +928,18 @@ def claim_due_reminders(db, *, now_utc: datetime | None = None, limit: int = 10)
     dialect = db.bind.dialect.name if db.bind is not None else ""
     query = (
         select(BookmarkReminder.id)
+        .join(User, User.id == BookmarkReminder.user_id)
         .where(
             BookmarkReminder.status == "scheduled",
             BookmarkReminder.remind_at <= current,
+            User.telegram_id.is_not(None),
+            User.telegram_id > 0,
         )
         .order_by(BookmarkReminder.remind_at)
         .limit(limit)
     )
     if dialect == "postgresql":
-        query = query.with_for_update(skip_locked=True)
+        query = query.with_for_update(of=BookmarkReminder, skip_locked=True)
     candidate_ids = list(db.scalars(query))
     claimed = []
     for rid in candidate_ids:
