@@ -1,6 +1,7 @@
 from alembic import context
 from app import models  # noqa: F401
 from app.db import DATABASE_URL, Base, engine
+from sqlalchemy import text
 
 if context.is_offline_mode():
     context.configure(url=DATABASE_URL, target_metadata=Base.metadata, literal_binds=True)
@@ -10,4 +11,6 @@ else:
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=Base.metadata)
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                connection.execute(text("SELECT pg_advisory_xact_lock(87234101)"))
             context.run_migrations()
