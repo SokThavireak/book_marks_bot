@@ -7,6 +7,8 @@ import 'screens/welcome_screen.dart';
 import 'widgets/app_motion.dart';
 import 'widgets/skeleton_loading.dart';
 import 'widgets/ui_kit.dart';
+import 'widgets/browser_insets_stub.dart'
+    if (dart.library.js_interop) 'widgets/browser_insets.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -65,8 +67,23 @@ class _SmartBookmarkAppState extends State<SmartBookmarkApp> {
         if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
         return LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth <= 520) {
-              return child;
+            if (constraints.maxWidth <= 520 || constraints.maxHeight <= 520) {
+              return ValueListenableBuilder<EdgeInsets>(
+                valueListenable: browserInsets,
+                child: child,
+                builder: (context, insets, content) {
+                  final mq = MediaQuery.of(context);
+                  return MediaQuery(
+                    data: mq.copyWith(
+                      viewPadding: insets,
+                      padding: insets.copyWith(
+                        bottom: mq.viewInsets.bottom > 0 ? 0 : insets.bottom,
+                      ),
+                    ),
+                    child: content!,
+                  );
+                },
+              );
             }
             const double targetWidth = 412;
             final double maxAvailableHeight = constraints.maxHeight - 36;
@@ -143,9 +160,7 @@ class _SmartBookmarkAppState extends State<SmartBookmarkApp> {
             screen = const Scaffold(
               key: ValueKey<String>('root_loading'),
               backgroundColor: kWarmBackground,
-              body: AppMeshBackground(
-                child: LibraryStartupSkeleton(),
-              ),
+              body: AppMeshBackground(child: LibraryStartupSkeleton()),
             );
           } else if (widget.showWelcomeIfSignedOut &&
               _store.preferences.accountUsername == null &&

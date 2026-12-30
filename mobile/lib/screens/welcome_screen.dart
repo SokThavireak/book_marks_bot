@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../data/library_store.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/ui_kit.dart';
 import 'auth_screens.dart';
 
 /// Atmospheric first-launch Welcome screen featuring a luminous 3D curved
@@ -184,7 +185,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
           ),
         ],
       ),
-    );
+    ).browserTheme(const Color(0xFF050819));
   }
 }
 

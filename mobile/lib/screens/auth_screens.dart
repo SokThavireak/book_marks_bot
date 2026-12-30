@@ -127,207 +127,218 @@ class AuthWelcomeScreen extends StatelessWidget {
 
           // Foreground interactive content
           SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 10, 24, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Top-right frosted "Skip" pill
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Material(
-                      color: Colors.white.withValues(alpha: 0.72),
-                      shape: const StadiumBorder(),
-                      child: InkWell(
-                        onTap: () => _completeSkip(context),
-                        customBorder: const StadiumBorder(),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 8,
-                          ),
-                          decoration: ShapeDecoration(
-                            shape: StadiumBorder(
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.85),
-                                width: 1,
+            child: LayoutBuilder(
+              builder: (context, bounds) => SingleChildScrollView(
+                child: SizedBox(
+                  height: bounds.maxHeight.clamp(540.0, double.infinity),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 10, 24, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Top-right frosted "Skip" pill
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Material(
+                            color: Colors.white.withValues(alpha: 0.72),
+                            shape: const StadiumBorder(),
+                            child: InkWell(
+                              onTap: () => _completeSkip(context),
+                              customBorder: const StadiumBorder(),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 8,
+                                ),
+                                decoration: ShapeDecoration(
+                                  shape: StadiumBorder(
+                                    side: BorderSide(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.85,
+                                      ),
+                                      width: 1,
+                                    ),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Skip',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF2B3842),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                          child: const Text(
-                            'Skip',
+                        ),
+
+                        const Expanded(child: _LoginFolders()),
+
+                        // Centered bold white headline & subtitle
+                        const MotionReveal(
+                          delayMs: 110,
+                          offset: Offset(0, 20),
+                          child: Text(
+                            'Smart Bookmark\nLibrary',
+                            textAlign: TextAlign.center,
                             style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF2B3842),
+                              fontSize: 33,
+                              fontWeight: FontWeight.w700,
+                              height: 1.12,
+                              letterSpacing: -0.6,
+                              color: Colors.white,
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ),
-
-                  const Spacer(),
-
-                  // Centered bold white headline & subtitle
-                  const MotionReveal(
-                    delayMs: 110,
-                    offset: Offset(0, 20),
-                    child: Text(
-                      'Smart Bookmark\nLibrary',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 33,
-                        fontWeight: FontWeight.w700,
-                        height: 1.12,
-                        letterSpacing: -0.6,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  MotionReveal(
-                    delayMs: 170,
-                    offset: const Offset(0, 16),
-                    child: Text(
-                      'Log in to sync your saved links, reminders,\nand keep your library running smoothly.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        height: 1.4,
-                        color: Colors.white.withValues(alpha: 0.88),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 28),
-
-                  // Primary full-width white pill button: Continue with Google
-                  MotionReveal(
-                    delayMs: 220,
-                    offset: const Offset(0, 20),
-                    child: SizedBox(
-                      height: 54,
-                      child: ElevatedButton(
-                        onPressed: () => _continueWithGoogle(context),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: kNearBlack,
-                          elevation: 0,
-                          shape: const StadiumBorder(),
+                        const SizedBox(height: 12),
+                        MotionReveal(
+                          delayMs: 170,
+                          offset: const Offset(0, 16),
+                          child: Text(
+                            'Log in to sync your saved links, reminders,\nand keep your library running smoothly.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              height: 1.4,
+                              color: Colors.white.withValues(alpha: 0.88),
+                            ),
+                          ),
                         ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        const SizedBox(height: 28),
+
+                        // Primary full-width white pill button: Continue with Google
+                        MotionReveal(
+                          delayMs: 220,
+                          offset: const Offset(0, 20),
+                          child: SizedBox(
+                            height: 54,
+                            child: ElevatedButton(
+                              onPressed: () => _continueWithGoogle(context),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: kNearBlack,
+                                elevation: 0,
+                                shape: const StadiumBorder(),
+                              ),
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  _GoogleLogoMark(size: 20),
+                                  SizedBox(width: 10),
+                                  Text(
+                                    'Continue with Google',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      color: kNearBlack,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // Secondary translucent outlined pill: Sign in with Email
+                        MotionReveal(
+                          delayMs: 270,
+                          offset: const Offset(0, 18),
+                          child: SizedBox(
+                            height: 54,
+                            child: OutlinedButton(
+                              onPressed: () =>
+                                  _openEmailFlow(context, AuthEmailMode.signIn),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: Colors.white.withValues(
+                                  alpha: 0.14,
+                                ),
+                                foregroundColor: Colors.white,
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.36),
+                                  width: 1.2,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              child: const Text(
+                                'Sign in with Email',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+
+                        // Legal footer matching reference
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            _GoogleLogoMark(size: 20),
-                            SizedBox(width: 10),
                             Text(
-                              'Continue with Google',
+                              'I have read and agree to the ',
                               style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: kNearBlack,
+                                fontSize: 12.5,
+                                color: Colors.white.withValues(alpha: 0.8),
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => _showLegalDialog(
+                                context,
+                                'Terms of Service',
+                                'Smart Bookmark stores your links privately on your device and syncs only when you sign in to your account.',
+                              ),
+                              child: const Text(
+                                'Terms of Service',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: Colors.white,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              ' and ',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: Colors.white.withValues(alpha: 0.8),
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => _showLegalDialog(
+                                context,
+                                'Privacy Policy',
+                                'Your bookmarks, reminders, and folder organization stay private. Telegram bot tokens remain strictly on the server.',
+                              ),
+                              child: const Text(
+                                'Privacy Policy',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: Colors.white,
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-
-                  // Secondary translucent outlined pill: Sign in with Email
-                  MotionReveal(
-                    delayMs: 270,
-                    offset: const Offset(0, 18),
-                    child: SizedBox(
-                      height: 54,
-                      child: OutlinedButton(
-                        onPressed: () =>
-                            _openEmailFlow(context, AuthEmailMode.signIn),
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: Colors.white.withValues(alpha: 0.14),
-                          foregroundColor: Colors.white,
-                          side: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.36),
-                            width: 1.2,
-                          ),
-                          shape: const StadiumBorder(),
-                        ),
-                        child: const Text(
-                          'Sign in with Email',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-
-                  // Legal footer matching reference
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        'I have read and agree to the ',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Colors.white.withValues(alpha: 0.8),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => _showLegalDialog(
-                          context,
-                          'Terms of Service',
-                          'Smart Bookmark stores your links privately on your device and syncs only when you sign in to your account.',
-                        ),
-                        child: const Text(
-                          'Terms of Service',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            decoration: TextDecoration.underline,
-                            decorationColor: Colors.white,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        ' and ',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Colors.white.withValues(alpha: 0.8),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => _showLegalDialog(
-                          context,
-                          'Privacy Policy',
-                          'Your bookmarks, reminders, and folder organization stay private. Telegram bot tokens remain strictly on the server.',
-                        ),
-                        child: const Text(
-                          'Privacy Policy',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            decoration: TextDecoration.underline,
-                            decorationColor: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ],
       ),
-    );
+    ).browserTheme(const Color(0xFFE7EFF4));
   }
 }
 
@@ -358,74 +369,86 @@ class _WelcomeHeroBackdrop extends StatelessWidget {
         ),
         // Subtle architectural light bands & glass perspective grid
         CustomPaint(painter: _ArchitecturalBackdropPainter()),
-        // Floating 3D stacked Smart Bookmark folders showcase in the upper hero
-        Align(
-          alignment: const Alignment(0, -0.46),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 28),
-            child: Transform(
-              alignment: Alignment.center,
-              transform: Matrix4.identity()
-                ..setEntry(3, 2, 0.0014)
-                ..rotateX(-0.08)
-                ..rotateY(0.05),
-              child: const SizedBox(
-                height: 256,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Positioned(
-                      top: 0,
-                      left: 16,
-                      right: 16,
-                      height: 112,
-                      child: MotionReveal(
-                        delayMs: 40,
-                        offset: Offset(0, 26),
-                        child: _HeroMiniFolder(
-                          color: Color(0xFF95EAF0),
-                          title: 'Research',
-                          meta: '12 links · 3 folders',
-                        ),
+      ],
+    );
+  }
+}
+
+// Scale the artwork to the remaining space after the controls are laid out.
+class _LoginFolders extends StatelessWidget {
+  const _LoginFolders();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 4),
+      child: FittedBox(
+        fit: BoxFit.contain,
+        child: SizedBox(
+          width: 340,
+          height: 256,
+          child: Transform(
+            alignment: Alignment.center,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 0.0014)
+              ..rotateX(-0.08)
+              ..rotateY(0.05),
+            child: const SizedBox(
+              height: 256,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    top: 0,
+                    left: 16,
+                    right: 16,
+                    height: 112,
+                    child: MotionReveal(
+                      delayMs: 40,
+                      offset: Offset(0, 26),
+                      child: _HeroMiniFolder(
+                        color: Color(0xFF95EAF0),
+                        title: 'Research',
+                        meta: '12 links · 3 folders',
                       ),
                     ),
-                    Positioned(
-                      top: 66,
-                      left: 8,
-                      right: 8,
-                      height: 112,
-                      child: MotionReveal(
-                        delayMs: 110,
-                        offset: Offset(0, 28),
-                        child: _HeroMiniFolder(
-                          color: Color(0xFFD8C0F6),
-                          title: 'Reading',
-                          meta: '8 links · 2 folders',
-                        ),
+                  ),
+                  Positioned(
+                    top: 66,
+                    left: 8,
+                    right: 8,
+                    height: 112,
+                    child: MotionReveal(
+                      delayMs: 110,
+                      offset: Offset(0, 28),
+                      child: _HeroMiniFolder(
+                        color: Color(0xFFD8C0F6),
+                        title: 'Reading',
+                        meta: '8 links · 2 folders',
                       ),
                     ),
-                    Positioned(
-                      top: 132,
-                      left: 0,
-                      right: 0,
-                      height: 118,
-                      child: MotionReveal(
-                        delayMs: 180,
-                        offset: Offset(0, 30),
-                        child: _HeroMiniFolder(
-                          color: Color(0xFFDFF7A2),
-                          title: 'Recipes',
-                          meta: '24 links · 4 folders',
-                        ),
+                  ),
+                  Positioned(
+                    top: 132,
+                    left: 0,
+                    right: 0,
+                    height: 118,
+                    child: MotionReveal(
+                      delayMs: 180,
+                      offset: Offset(0, 30),
+                      child: _HeroMiniFolder(
+                        color: Color(0xFFDFF7A2),
+                        title: 'Recipes',
+                        meta: '24 links · 4 folders',
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 }
@@ -874,7 +897,7 @@ class _AuthEmailFlowScreenState extends State<AuthEmailFlowScreen> {
           ],
         ),
       ),
-    );
+    ).browserTheme(const Color(0xFF0D1224));
   }
 
   Widget _buildCredentialsStep() {

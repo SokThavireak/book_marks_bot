@@ -195,7 +195,7 @@ class _NewUserOnboardingScreenState extends State<NewUserOnboardingScreen> {
       forward: _movingForward,
       duration: const Duration(milliseconds: 300),
       child: body,
-    );
+    ).browserTheme(const Color(0xFFF5F5F7));
   }
 
   /// Step 0: Minimal monochrome intro screen (Stoic Screen 1 reference)
@@ -1088,7 +1088,7 @@ class _PremiumOfferScreenState extends State<PremiumOfferScreen> {
           ],
         ),
       ),
-    );
+    ).browserTheme(const Color(0xFFF3F2F6));
   }
 }
 

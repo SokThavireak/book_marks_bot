@@ -19,24 +19,23 @@
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#EFD9F3">
+  <meta id="flutterweb-theme" name="theme-color" content="#050819">
   <style>
     body {
       margin: 0;
-      background: white;
-    }
-    /* Continue the Library colors above the app without covering the title. */
-    body::before {
-      content: "";
-      position: fixed;
-      inset: 0 0 auto;
-      height: env(safe-area-inset-top, 0px);
-      background: linear-gradient(100deg, #f9e2d8, #efd9f3, #e2c9ff);
+      background: #050819;
     }
     #app {
       position: fixed;
-      inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-             env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+      inset: 0;
+    }
+    /* Measure the cutouts without shrinking the Flutter canvas. */
+    #safe-area {
+      position: fixed;
+      visibility: hidden;
+      pointer-events: none;
+      padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+               env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     }
   </style>
 
@@ -53,6 +52,7 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
+  <div id="safe-area" aria-hidden="true"></div>
   <div id="app"></div>
   <!--
     You can customize the "flutter_bootstrap.js" script.

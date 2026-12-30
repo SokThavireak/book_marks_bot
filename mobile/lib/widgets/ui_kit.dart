@@ -1,7 +1,20 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/bookmark_models.dart';
 import 'app_motion.dart';
+
+// Installed PWAs draw the actual page behind the system icons. Browsers
+// with opaque toolbars use the active route's matching theme color.
+extension BrowserTheme on Widget {
+  Widget browserTheme(Color color) => kIsWeb
+      ? AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle(statusBarColor: color),
+          child: this,
+        )
+      : this;
+}
 
 const Color kWarmBackground = Color(0xFFFAF0EA);
 const Color kWarmSurface = Color(0xA8FFFFFF);
@@ -84,7 +97,7 @@ class AppMeshBackground extends StatelessWidget {
         ),
         child,
       ],
-    );
+    ).browserTheme(const Color(0xFFEFD9F3));
   }
 }
 
