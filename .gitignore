@@ -14,4 +14,13 @@ dist/
 playwright-report/
 test-results/
 .superpowers/
-
+/mobile/*
+!/mobile/assets/
+!/mobile/lib/
+!/mobile/web/
+!/mobile/pubspec.yaml
+!/mobile/pubspec.lock
+/mobile/**/*.pem
+/mobile/**/*.key
+/mobile/**/*.jks
+/mobile/**/credentials.json

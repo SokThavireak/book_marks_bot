@@ -10,3 +10,16 @@
 frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
+
+mobile/*
+!mobile/assets/
+!mobile/lib/
+!mobile/web/
+!mobile/pubspec.yaml
+!mobile/pubspec.lock
+mobile/**/*.pem
+mobile/**/*.key
+mobile/**/*.jks
+mobile/**/credentials.json
+mobile/**/.env
+mobile/**/.env.*
