@@ -359,22 +359,12 @@ class _LibraryTabState extends State<LibraryTab> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Steady header: wordmark, heading, search field, and filters
+              // Steady header: heading, search field, and filters
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Smart Bookmark',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        height: 1.2,
-                        color: kNearBlack,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
                     Row(
                       children: [
                         const Expanded(

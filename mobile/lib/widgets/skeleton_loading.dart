@@ -92,8 +92,6 @@ class LibraryStartupSkeleton extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const ShimmerBox(width: 135, height: 20),
-            const SizedBox(height: 16),
             const ShimmerBox(width: 195, height: 34),
             const SizedBox(height: 18),
             const ShimmerBox(
